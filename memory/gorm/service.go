@@ -59,7 +59,10 @@ func NewService(options ...ServiceOpt) (*Service, error) {
 		imemory.ApplyAutoModeDefaults(opts.enabledTools, opts.userExplicitlySet)
 	}
 
-	db, dbClient, err := resolveGormDB(opts)
+	ctx, cancel := context.WithTimeout(context.Background(), defaultDBInitTimeout)
+	defer cancel()
+
+	db, dbClient, err := resolveGormDB(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +76,6 @@ func NewService(options ...ServiceOpt) (*Service, error) {
 	}
 
 	if !opts.skipDBInit {
-		ctx, cancel := context.WithTimeout(context.Background(), defaultDBInitTimeout)
-		defer cancel()
 		if err := s.initDB(ctx); err != nil {
 			if s.dbClient != nil {
 				_ = s.dbClient.Close()
@@ -95,11 +96,12 @@ func NewService(options ...ServiceOpt) (*Service, error) {
 	if opts.extractor != nil {
 		imemory.ConfigureExtractorEnabledTools(opts.extractor, opts.enabledTools)
 		config := imemory.AutoMemoryConfig{
-			Extractor:        opts.extractor,
-			AsyncMemoryNum:   opts.asyncMemoryNum,
-			MemoryQueueSize:  opts.memoryQueueSize,
-			MemoryJobTimeout: opts.memoryJobTimeout,
-			EnabledTools:     opts.enabledTools,
+			Extractor:                opts.extractor,
+			AsyncMemoryNum:           opts.asyncMemoryNum,
+			MemoryQueueSize:          opts.memoryQueueSize,
+			MemoryJobTimeout:         opts.memoryJobTimeout,
+			DisableOnExternalContext: opts.disableAutoMemoryOnExternalContext,
+			EnabledTools:             opts.enabledTools,
 		}
 		s.autoMemoryWorker = imemory.NewAutoMemoryWorker(config, s)
 		s.autoMemoryWorker.Start()
@@ -230,6 +232,9 @@ func (s *Service) UpdateMemory(ctx context.Context, memoryKey memory.Key, memory
 		}
 		return wrapDBErr("get memory entry", err)
 	}
+	if row.DeletedAt.Valid {
+		return fmt.Errorf("memory with id %s not found", memoryKey.MemoryID)
+	}
 
 	entry := &memory.Entry{}
 	if err := json.Unmarshal(row.MemoryData, entry); err != nil {
@@ -254,11 +259,31 @@ func (s *Service) UpdateMemory(ctx context.Context, memoryKey memory.Key, memory
 		return fmt.Errorf("marshal updated memory entry failed: %w", err)
 	}
 
+	if newID == memoryKey.MemoryID {
+		err = s.updateInPlace(ctx, memoryKey, updated, now)
+	} else {
+		err = s.rotateMemory(ctx, memoryKey, newID, entry, updated)
+	}
+	if err != nil {
+		return err
+	}
+
+	if updateResult := memory.ResolveUpdateResult(opts); updateResult != nil {
+		updateResult.MemoryID = newID
+	}
+	return nil
+}
+
+func (s *Service) updateInPlace(
+	ctx context.Context,
+	memoryKey memory.Key,
+	updated []byte,
+	now time.Time,
+) error {
 	result := s.memoryTable(ctx).
 		Where("memory_id = ? AND app_name = ? AND user_id = ?",
 			memoryKey.MemoryID, memoryKey.AppName, memoryKey.UserID).
 		Updates(map[string]any{
-			"memory_id":   newID,
 			"memory_data": datatypes.JSON(updated),
 			"updated_at":  now,
 		})
@@ -268,11 +293,102 @@ func (s *Service) UpdateMemory(ctx context.Context, memoryKey memory.Key, memory
 	if result.RowsAffected == 0 {
 		return fmt.Errorf("memory with id %s not found", memoryKey.MemoryID)
 	}
-
-	if updateResult := memory.ResolveUpdateResult(opts); updateResult != nil {
-		updateResult.MemoryID = newID
-	}
 	return nil
+}
+
+func (s *Service) rotateMemory(
+	ctx context.Context,
+	memoryKey memory.Key,
+	newID string,
+	entry *memory.Entry,
+	updated []byte,
+) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var targetRow memoryRow
+		err := tx.WithContext(ctx).Table(s.tableName).Unscoped().
+			Where("memory_id = ? AND app_name = ? AND user_id = ?",
+				newID, memoryKey.AppName, memoryKey.UserID).
+			First(&targetRow).Error
+
+		insertTarget := false
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			insertTarget = true
+		case err != nil:
+			return wrapDBErr("check rotated memory target", err)
+		case !targetRow.DeletedAt.Valid:
+			return fmt.Errorf("memory with id %s already exists", newID)
+		case s.opts.softDelete:
+			targetEntry := &memory.Entry{}
+			if err := json.Unmarshal(targetRow.MemoryData, targetEntry); err != nil {
+				return fmt.Errorf("unmarshal rotated memory target: %w", err)
+			}
+			revived := *entry
+			revived.CreatedAt = targetEntry.CreatedAt
+			revivedData, err := json.Marshal(&revived)
+			if err != nil {
+				return fmt.Errorf("marshal rotated memory target: %w", err)
+			}
+			res := tx.WithContext(ctx).Table(s.tableName).Unscoped().
+				Where("memory_id = ? AND app_name = ? AND user_id = ? AND deleted_at IS NOT NULL",
+					newID, memoryKey.AppName, memoryKey.UserID).
+				Updates(map[string]any{
+					"memory_data": datatypes.JSON(revivedData),
+					"updated_at":  entry.UpdatedAt,
+					"deleted_at":  nil,
+				})
+			if res.Error != nil {
+				return wrapDBErr("revive rotated memory target", res.Error)
+			}
+			if res.RowsAffected == 0 {
+				return fmt.Errorf("memory with id %s not found", newID)
+			}
+		default:
+			res := tx.WithContext(ctx).Table(s.tableName).Unscoped().
+				Where("memory_id = ? AND app_name = ? AND user_id = ? AND deleted_at IS NOT NULL",
+					newID, memoryKey.AppName, memoryKey.UserID).
+				Delete(&memoryRow{})
+			if res.Error != nil {
+				return wrapDBErr("delete rotated memory target", res.Error)
+			}
+			if res.RowsAffected == 0 {
+				return fmt.Errorf("memory with id %s not found", newID)
+			}
+			insertTarget = true
+		}
+
+		if insertTarget {
+			newRow := memoryRow{
+				MemoryID:   entry.ID,
+				AppName:    entry.AppName,
+				UserID:     entry.UserID,
+				MemoryData: datatypes.JSON(updated),
+				CreatedAt:  entry.CreatedAt,
+				UpdatedAt:  entry.UpdatedAt,
+			}
+			createQuery := s.memoryTableWithDB(ctx, tx)
+			if !s.opts.softDelete {
+				createQuery = createQuery.Select(
+					"memory_id", "app_name", "user_id", "memory_data", "created_at", "updated_at",
+				)
+			}
+			if err := createQuery.Create(&newRow).Error; err != nil {
+				return wrapDBErr("insert rotated memory target", err)
+			}
+		}
+
+		removeRes := s.memoryTableWithDB(ctx, tx).
+			Where("memory_id = ? AND app_name = ? AND user_id = ?",
+				memoryKey.MemoryID, memoryKey.AppName, memoryKey.UserID).
+			Delete(&memoryRow{})
+		if removeRes.Error != nil {
+			return wrapDBErr("remove rotated memory source", removeRes.Error)
+		}
+		if removeRes.RowsAffected == 0 {
+			return fmt.Errorf("memory with id %s not found", memoryKey.MemoryID)
+		}
+		return nil
+	})
 }
 
 // DeleteMemory deletes a memory for a user.
@@ -390,7 +506,7 @@ func (s *Service) Close() error {
 	return nil
 }
 
-func resolveGormDB(opts ServiceOpts) (*gorm.DB, storage.Client, error) {
+func resolveGormDB(ctx context.Context, opts ServiceOpts) (*gorm.DB, storage.Client, error) {
 	if opts.db != nil {
 		return opts.db, nil, nil
 	}
@@ -411,7 +527,7 @@ func resolveGormDB(opts ServiceOpts) (*gorm.DB, storage.Client, error) {
 		return nil, nil, fmt.Errorf("gorm memory service requires WithDB, WithDialector, or WithGormInstance")
 	}
 
-	client, err := storage.GetClientBuilder()(context.Background(), builderOpts...)
+	client, err := storage.GetClientBuilder()(ctx, builderOpts...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create gorm client failed: %w", err)
 	}
@@ -421,6 +537,9 @@ func resolveGormDB(opts ServiceOpts) (*gorm.DB, storage.Client, error) {
 func rowsToEntries(rows []memoryRow) ([]*memory.Entry, error) {
 	entries := make([]*memory.Entry, 0, len(rows))
 	for _, row := range rows {
+		if row.DeletedAt.Valid {
+			continue
+		}
 		e := &memory.Entry{}
 		if err := json.Unmarshal(row.MemoryData, e); err != nil {
 			return nil, fmt.Errorf("unmarshal memory entry failed: %w", err)

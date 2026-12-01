@@ -129,6 +129,18 @@ func start(ctx context.Context, cfg *config, opts ...otlptracehttp.Option) (clea
 	return provider.Shutdown, nil
 }
 
+func newResource(ctx context.Context) (*resource.Resource, error) {
+	detected, err := resource.New(ctx,
+		resource.WithFromEnv(),
+		resource.WithHost(),
+		resource.WithTelemetrySDK(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return resource.Merge(resource.Default(), detected)
+}
+
 // encodeAuth encodes the public and secret keys for basic authentication.
 func encodeAuth(pk, sk string) string {
 	auth := pk + ":" + sk

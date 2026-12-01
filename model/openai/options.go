@@ -12,11 +12,9 @@ package openai
 
 import (
 	"context"
-	"strconv"
 
 	openai "github.com/openai/openai-go"
 	openaiopt "github.com/openai/openai-go/option"
-	"github.com/openai/openai-go/packages/respjson"
 	"trpc.group/trpc-go/trpc-agent-go/model"
 	imodel "trpc.group/trpc-go/trpc-agent-go/model/internal/model"
 )
@@ -26,7 +24,6 @@ const (
 	defaultChannelBufferSize = 256
 	// defaultBatchCompletionWindow is the default batch completion window.
 	defaultBatchCompletionWindow = "24h"
-	cacheWriteTokensField        = "cache_write_tokens"
 )
 
 // ChatRequestCallbackFunc is the function type for the chat request callback.
@@ -228,6 +225,9 @@ func WithChatRequestJSONCallback(fn ChatRequestJSONCallbackFunc) Option {
 
 // WithChatResponseCallback sets the function to be called after receiving a chat response.
 // Used for non-streaming responses.
+// If the callback changes prompt or cache token counts, the resulting model.Usage
+// leaves PromptCacheAccounting unspecified so consumers use their legacy fallback.
+// Changes only to output counts or other response fields preserve provider accounting.
 func WithChatResponseCallback(fn ChatResponseCallbackFunc) Option {
 	return func(opts *options) {
 		opts.ChatResponseCallback = fn
@@ -435,10 +435,23 @@ func WithContextWindow(tokens int) Option {
 type AccumulateChunkUsage func(u model.Usage, delta model.Usage) model.Usage
 
 // WithAccumulateChunkTokenUsage sets the function to be called to accumulate chunk token usage.
+// The returned PromptCacheAccounting is preserved for subsequent calls and the
+// final response. An empty or unknown mode keeps the legacy telemetry fallback;
+// the adapter does not infer a mode for custom accumulated usage.
 func WithAccumulateChunkTokenUsage(a AccumulateChunkUsage) Option {
 	return func(opts *options) {
 		opts.accumulateChunkUsage = a
 	}
+}
+
+func hasUsageTokens(usage model.Usage) bool {
+	return usage.PromptTokens != 0 ||
+		usage.CompletionTokens != 0 ||
+		usage.TotalTokens != 0 ||
+		usage.PromptTokensDetails.CachedTokens != 0 ||
+		usage.PromptTokensDetails.CacheReadTokens != 0 ||
+		usage.PromptTokensDetails.CacheCreationTokens != 0 ||
+		usage.CompletionTokensDetails.ReasoningTokens != 0
 }
 
 // inverseOpenAISDKAddChunkUsage calculates the inverse of OPENAISKDAddChunkUsage, related to the current openai sdk version
@@ -449,7 +462,6 @@ func inverseOpenAISDKAddChunkUsage(u model.Usage, delta model.Usage) model.Usage
 		TotalTokens:      u.TotalTokens - delta.TotalTokens,
 		PromptTokensDetails: model.PromptTokensDetails{
 			CachedTokens:        int(u.PromptTokensDetails.CachedTokens - delta.PromptTokensDetails.CachedTokens),
-			CacheWriteTokens:    u.PromptTokensDetails.CacheWriteTokens - delta.PromptTokensDetails.CacheWriteTokens,
 			CacheReadTokens:     u.PromptTokensDetails.CacheReadTokens - delta.PromptTokensDetails.CacheReadTokens,
 			CacheCreationTokens: u.PromptTokensDetails.CacheCreationTokens - delta.PromptTokensDetails.CacheCreationTokens,
 		},
@@ -462,9 +474,9 @@ func inverseOpenAISDKAddChunkUsage(u model.Usage, delta model.Usage) model.Usage
 // completionUsageToModelUsage converts openai.CompletionUsage to model.Usage.
 //
 // Besides the OpenAI-standard cached_tokens, the conversion surfaces the prompt
-// cache read and cache write counts that gateways report in
-// prompt_tokens_details. Those counts stay 0 for providers that follow the
-// OpenAI schema strictly.
+// cache read and cache write counts that providers and gateways report in
+// prompt_tokens_details (and top-level usage fallback for cache writes). Those
+// counts stay 0 for providers that do not report them.
 func completionUsageToModelUsage(usage openai.CompletionUsage) model.Usage {
 	cacheReadTokens, cacheCreationTokens := usageCacheTokens(usage)
 	return model.Usage{
@@ -473,7 +485,6 @@ func completionUsageToModelUsage(usage openai.CompletionUsage) model.Usage {
 		TotalTokens:      int(usage.TotalTokens),
 		PromptTokensDetails: model.PromptTokensDetails{
 			CachedTokens:        int(usage.PromptTokensDetails.CachedTokens),
-			CacheWriteTokens:    int(openAICacheWriteTokens(usage.PromptTokensDetails)),
 			CacheReadTokens:     cacheReadTokens,
 			CacheCreationTokens: cacheCreationTokens,
 		},
@@ -500,38 +511,9 @@ func modelUsageToCompletionUsage(usage model.Usage) openai.CompletionUsage {
 			ReasoningTokens: int64(usage.CompletionTokensDetails.ReasoningTokens),
 		},
 	}
-	setOpenAICacheWriteTokens(&converted.PromptTokensDetails, int64(usage.PromptTokensDetails.CacheWriteTokens))
 	setUsageCacheTokens(&converted, usage.PromptTokensDetails.CacheReadTokens,
 		usage.PromptTokensDetails.CacheCreationTokens)
 	return converted
-}
-
-// openAICacheWriteTokens reads the forward-compatible cache-write field retained by openai-go.
-// The helper exists because v1.12.0 has no typed field for the provider value; without it,
-// cache writes disappear during conversion and downstream cost accounting undercharges them.
-func openAICacheWriteTokens(details openai.CompletionUsagePromptTokensDetails) int64 {
-	field, ok := details.JSON.ExtraFields[cacheWriteTokensField]
-	if !ok || !field.Valid() {
-		return 0
-	}
-	tokens, err := strconv.ParseInt(field.Raw(), 10, 64)
-	if err != nil || tokens < 0 {
-		return 0
-	}
-	return tokens
-}
-
-// setOpenAICacheWriteTokens stores cache-write usage in openai-go's forward-compatible JSON metadata.
-// The helper keeps round trips and streaming accumulation lossless until the pinned SDK exposes a
-// typed field; without it, the value cannot survive conversion back to the SDK response shape.
-func setOpenAICacheWriteTokens(details *openai.CompletionUsagePromptTokensDetails, tokens int64) {
-	if tokens <= 0 {
-		return
-	}
-	if details.JSON.ExtraFields == nil {
-		details.JSON.ExtraFields = make(map[string]respjson.Field)
-	}
-	details.JSON.ExtraFields[cacheWriteTokensField] = respjson.NewField(strconv.FormatInt(tokens, 10))
 }
 
 // WithTokenCounter sets the TokenCounter used for token tailoring.

@@ -1617,53 +1617,6 @@ func TestModel_convertTools(t *testing.T) {
 	assert.Empty(t, props, "expected empty properties for no-arg tool")
 }
 
-func TestModel_convertTools_PreservesValidationKeywords(t *testing.T) {
-	m := New("dummy")
-	minLength := uint64(1)
-	maxLength := uint64(64)
-
-	toolsMap := map[string]tool.Tool{
-		"list_items": stubTool{decl: &tool.Declaration{
-			Name:        "list_items",
-			Description: "list items",
-			InputSchema: &tool.Schema{
-				Type: "object",
-				Properties: map[string]*tool.Schema{
-					"page_limit": {
-						Type:             "integer",
-						Minimum:          json.Number("1"),
-						Maximum:          json.Number("20"),
-						ExclusiveMinimum: json.Number("0"),
-						ExclusiveMaximum: json.Number("21"),
-					},
-					"query": {
-						Type:      "string",
-						Format:    "uuid",
-						MinLength: &minLength,
-						MaxLength: &maxLength,
-					},
-				},
-			},
-		}},
-	}
-
-	params := m.convertTools(toolsMap)
-	require.Len(t, params, 1)
-	properties, ok := params[0].Function.Parameters["properties"].(map[string]any)
-	require.True(t, ok)
-	pageLimit, ok := properties["page_limit"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, float64(1), pageLimit["minimum"])
-	assert.Equal(t, float64(20), pageLimit["maximum"])
-	assert.Equal(t, float64(0), pageLimit["exclusiveMinimum"])
-	assert.Equal(t, float64(21), pageLimit["exclusiveMaximum"])
-	query, ok := properties["query"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "uuid", query["format"])
-	assert.Equal(t, float64(1), query["minLength"])
-	assert.Equal(t, float64(64), query["maxLength"])
-}
-
 func TestModel_convertTools_PreservesAnyOf(t *testing.T) {
 	schema := &tool.Schema{
 		Type: "object",
@@ -1690,6 +1643,46 @@ func TestModel_convertTools_PreservesAnyOf(t *testing.T) {
 	require.Equal(t, []any{map[string]any{"type": "null"}, map[string]any{"type": "integer"}}, limit["anyOf"])
 	require.Equal(t, float64(50), limit["default"])
 	require.Equal(t, map[string]any{"type": "string"}, properties["name"])
+}
+
+func TestModel_convertTools_NumericBoundsRemainJSONNumbers(t *testing.T) {
+	m := New("dummy")
+	toolsMap := map[string]tool.Tool{
+		"bounded_search": stubTool{decl: &tool.Declaration{
+			Name:        "bounded_search",
+			Description: "search with a bounded page size",
+			InputSchema: &tool.Schema{
+				Type: "object",
+				Properties: map[string]*tool.Schema{
+					"page_size": {
+						Type:             "integer",
+						Minimum:          json.Number("1"),
+						Maximum:          json.Number("9007199254740993"),
+						ExclusiveMinimum: json.Number("0"),
+						ExclusiveMaximum: json.Number("9007199254740994"),
+					},
+				},
+			},
+		}},
+	}
+
+	params := m.convertTools(toolsMap)
+	require.Len(t, params, 1)
+
+	wireJSON, err := json.Marshal(params[0].Function.Parameters)
+	require.NoError(t, err)
+	decoder := json.NewDecoder(bytes.NewReader(wireJSON))
+	decoder.UseNumber()
+	var wireSchema struct {
+		Properties map[string]map[string]any `json:"properties"`
+	}
+	require.NoError(t, decoder.Decode(&wireSchema))
+
+	pageSize := wireSchema.Properties["page_size"]
+	assert.Equal(t, json.Number("1"), pageSize["minimum"])
+	assert.Equal(t, json.Number("9007199254740993"), pageSize["maximum"])
+	assert.Equal(t, json.Number("0"), pageSize["exclusiveMinimum"])
+	assert.Equal(t, json.Number("9007199254740994"), pageSize["exclusiveMaximum"])
 }
 
 // TestModel_convertTools_StrictProxyTopLevelProperties validates the final JSON
@@ -6043,9 +6036,6 @@ func TestInverseOPENAISKDAddChunkUsage(t *testing.T) {
 			CompletionTokensDetails: model.CompletionTokensDetails{
 				ReasoningTokens: 12,
 			},
-			PromptTokensDetails: model.PromptTokensDetails{
-				CacheWriteTokens: 8,
-			},
 		}
 		delta := model.Usage{
 			PromptTokens:     10,
@@ -6053,9 +6043,6 @@ func TestInverseOPENAISKDAddChunkUsage(t *testing.T) {
 			TotalTokens:      15,
 			CompletionTokensDetails: model.CompletionTokensDetails{
 				ReasoningTokens: 2,
-			},
-			PromptTokensDetails: model.PromptTokensDetails{
-				CacheWriteTokens: 3,
 			},
 		}
 
@@ -6065,7 +6052,6 @@ func TestInverseOPENAISKDAddChunkUsage(t *testing.T) {
 		assert.Equal(t, 45, result.CompletionTokens, "expected completion tokens to be 45 (50 - 5)")
 		assert.Equal(t, 135, result.TotalTokens, "expected total tokens to be 135 (150 - 15)")
 		assert.Equal(t, 10, result.CompletionTokensDetails.ReasoningTokens, "expected reasoning tokens to be 10 (12 - 2)")
-		assert.Equal(t, 5, result.PromptTokensDetails.CacheWriteTokens, "expected cache-write tokens to be 5 (8 - 3)")
 	})
 
 	t.Run("handles zero delta", func(t *testing.T) {
@@ -6115,8 +6101,7 @@ func TestModelUsageToCompletionUsage(t *testing.T) {
 			CompletionTokens: 50,
 			TotalTokens:      150,
 			PromptTokensDetails: model.PromptTokensDetails{
-				CachedTokens:     20,
-				CacheWriteTokens: 10,
+				CachedTokens: 20,
 			},
 			CompletionTokensDetails: model.CompletionTokensDetails{
 				ReasoningTokens: 15,
@@ -6129,7 +6114,6 @@ func TestModelUsageToCompletionUsage(t *testing.T) {
 		assert.Equal(t, int64(50), result.CompletionTokens, "expected completion tokens to be 50")
 		assert.Equal(t, int64(150), result.TotalTokens, "expected total tokens to be 150")
 		assert.Equal(t, int64(20), result.PromptTokensDetails.CachedTokens, "expected cached tokens to be 20")
-		assert.Equal(t, int64(10), openAICacheWriteTokens(result.PromptTokensDetails), "expected cache-write tokens to be 10")
 		assert.Equal(t, int64(15), result.CompletionTokensDetails.ReasoningTokens, "expected reasoning tokens to be 15")
 	})
 
@@ -6161,8 +6145,7 @@ func TestModelUsageToCompletionUsage(t *testing.T) {
 			CompletionTokens: 456,
 			TotalTokens:      579,
 			PromptTokensDetails: model.PromptTokensDetails{
-				CachedTokens:     78,
-				CacheWriteTokens: 12,
+				CachedTokens: 78,
 			},
 			CompletionTokensDetails: model.CompletionTokensDetails{
 				ReasoningTokens: 90,
@@ -6177,7 +6160,6 @@ func TestModelUsageToCompletionUsage(t *testing.T) {
 		assert.Equal(t, originalUsage.CompletionTokens, backToModel.CompletionTokens, "expected completion tokens to match after roundtrip")
 		assert.Equal(t, originalUsage.TotalTokens, backToModel.TotalTokens, "expected total tokens to match after roundtrip")
 		assert.Equal(t, originalUsage.PromptTokensDetails.CachedTokens, backToModel.PromptTokensDetails.CachedTokens, "expected cached tokens to match after roundtrip")
-		assert.Equal(t, originalUsage.PromptTokensDetails.CacheWriteTokens, backToModel.PromptTokensDetails.CacheWriteTokens, "expected cache-write tokens to match after roundtrip")
 		assert.Equal(t, originalUsage.CompletionTokensDetails.ReasoningTokens, backToModel.CompletionTokensDetails.ReasoningTokens, "expected reasoning tokens to match after roundtrip")
 	})
 }
@@ -6196,9 +6178,6 @@ func TestCompletionUsageToModelUsage(t *testing.T) {
 				ReasoningTokens: int64(25),
 			},
 		}
-		openaiUsage.PromptTokensDetails.JSON.ExtraFields = map[string]respjson.Field{
-			"cache_write_tokens": respjson.NewField("11"),
-		}
 
 		result := completionUsageToModelUsage(openaiUsage)
 
@@ -6206,7 +6185,6 @@ func TestCompletionUsageToModelUsage(t *testing.T) {
 		assert.Equal(t, 75, result.CompletionTokens, "expected completion tokens to be 75")
 		assert.Equal(t, 275, result.TotalTokens, "expected total tokens to be 275")
 		assert.Equal(t, 30, result.PromptTokensDetails.CachedTokens, "expected cached tokens to be 30")
-		assert.Equal(t, 11, result.PromptTokensDetails.CacheWriteTokens, "expected cache-write tokens to be 11")
 		assert.Equal(t, 25, result.CompletionTokensDetails.ReasoningTokens, "expected reasoning tokens to be 25")
 	})
 
@@ -6231,28 +6209,6 @@ func TestCompletionUsageToModelUsage(t *testing.T) {
 		assert.Equal(t, 0, result.PromptTokensDetails.CachedTokens, "expected cached tokens to be 0")
 		assert.Equal(t, 0, result.CompletionTokensDetails.ReasoningTokens, "expected reasoning tokens to be 0")
 	})
-
-	t.Run("ignores malformed cache-write tokens", func(t *testing.T) {
-		openaiUsage := openai.CompletionUsage{}
-		openaiUsage.PromptTokensDetails.JSON.ExtraFields = map[string]respjson.Field{
-			"cache_write_tokens": respjson.NewField(`"invalid"`),
-		}
-
-		result := completionUsageToModelUsage(openaiUsage)
-
-		assert.Zero(t, result.PromptTokensDetails.CacheWriteTokens)
-	})
-}
-
-func TestApplyOpenAISDKTokenDetailsAccumulationFix_CacheWriteTokens(t *testing.T) {
-	acc := &openai.ChatCompletionAccumulator{}
-	setOpenAICacheWriteTokens(&acc.Usage.PromptTokensDetails, 7)
-	chunk := openai.ChatCompletionChunk{}
-	setOpenAICacheWriteTokens(&chunk.Usage.PromptTokensDetails, 5)
-
-	applyOpenAISDKTokenDetailsAccumulationFix(acc, chunk)
-
-	assert.Equal(t, int64(12), openAICacheWriteTokens(acc.Usage.PromptTokensDetails))
 }
 
 // TestWithChannelBufferSize_EdgeCases tests WithChannelBufferSize with edge cases.
@@ -9842,6 +9798,36 @@ func TestChatStreamAccumulator_ClearsScratchRawJSON(t *testing.T) {
 	assert.Empty(t, acc.scratchChoices[0].Delta.RawJSON())
 	assert.Nil(t, acc.scratchChoices[0].Delta.ToolCalls)
 	assert.Nil(t, acc.scratchToolCalls[0])
+}
+
+func TestChatStreamAccumulator_PreservesFinishReasonsByChoiceIndex(t *testing.T) {
+	m := New("test-model")
+	acc := chatStreamAccumulator{}
+	var reasoningBuf bytes.Buffer
+	first := parseChunkWithExtraFields(t, `{"id":"finish-reasons","choices":[
+		{"index":2,"delta":{"content":"truncated"},"finish_reason":"length"},
+		{"index":0,"delta":{"content":"answer"},"finish_reason":"stop"}
+	]}`)
+	m.accumulateChunk(first, &acc, &reasoningBuf)
+	tail := parseChunkWithExtraFields(t, `{"id":"finish-reasons","choices":[
+		{"index":2,"delta":{},"finish_reason":null},
+		{"index":3,"delta":{},"finish_reason":null},
+		{"index":0,"delta":{},"finish_reason":"content_filter"}
+	],"usage":{"prompt_tokens_details":{"cached_tokens":64}}}`)
+	m.accumulateChunk(tail, &acc, &reasoningBuf)
+
+	final := m.createFinalResponse(acc.acc, false, nil, "")
+	require.Len(t, final.Choices, 4)
+	require.NotNil(t, final.Choices[2].FinishReason)
+	assert.Equal(t, "length", *final.Choices[2].FinishReason)
+	require.NotNil(t, final.Choices[0].FinishReason)
+	assert.Equal(t, "content_filter", *final.Choices[0].FinishReason)
+	assert.Nil(t, final.Choices[3].FinishReason)
+	require.NotNil(t, final.Usage)
+	assert.Equal(t, 64, final.Usage.PromptTokensDetails.CachedTokens)
+	// Callbacks must still see the original provider chunk.
+	assert.Empty(t, tail.Choices[0].FinishReason)
+	assert.Empty(t, tail.Choices[1].FinishReason)
 }
 
 func TestChatStreamAccumulator_ScratchSlicesShrinkAndRegrow(t *testing.T) {

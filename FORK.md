@@ -2,6 +2,8 @@
 
 This repository is a long-lived fork of [`trpc-group/trpc-agent-go`](https://github.com/trpc-group/trpc-agent-go). Genie and StackGen pin this fork via `replace` directives. Treat every sync as a product decision, not a blind rebase.
 
+For a deep dive into how the upstream `trpc-group/trpc-agent-go` maintainers design, review, and accept pull requests—and how this fork combines upstream's capability interfaces with our production safeguards—see [`UPSTREAM_MAINTAINERS.md`](./UPSTREAM_MAINTAINERS.md).
+
 ## Remotes
 
 ```bash
@@ -18,10 +20,11 @@ These are Genie-facing behaviors. Prefer **ours** when a sync conflict touches t
 |------|--------------------|-----------|
 | Pensieve / `tool/context` | `note`, `delete_context`, `check_budget`, note receipt + budget | `tool/context/*` (sks-only package) |
 | Session masking | Soft-hide events; notes survive pruning | `session/session.go`, `session/summary/*` |
-| Langfuse hooks | `AttributeRewriter`, identity options, `CachedTokens` | `telemetry/langfuse/*` |
+| Cross-model `ProviderData` safety | Keep `ProviderHistoryConsumer` replay for Responses/Chat/Gemini, degrade foreign records + prune orphaned action results for other adapters | `internal/providerdata/*`, `graph/state_graph.go`, `internal/flow/llmflow/llmflow.go` |
+| Langfuse hooks & host cost | `AttributeRewriter`, identity options, `*model.CostDetails` (`observation.cost_details`) | `telemetry/langfuse/*`, `internal/telemetry/trace.go`, `model/response.go` |
 | Anthropic stream retry | Transient stream failures + truncated `tool_use` repair | `model/anthropic/*` |
-| Function-tool JSON schema | Preserve validation constraints; always-on leading-JSON repair | `tool/function/function_tool.go` |
-| GORM storage/memory | Optional backends used by some hosts | `storage/gorm/*`, `memory/gorm/*` |
+| Function-tool & MCP JSON schema | `tool.NormalizeSchema`, 64-bit numeric bounds (`big.Rat`), always-on leading-JSON repair | `tool/*`, `tool/mcp/*`, `internal/toolcall/sanitize.go` |
+| GORM storage/memory | Optional backends used by some hosts (with `#2319` ID rotation semantics) | `storage/gorm/*`, `memory/gorm/*` |
 
 Everything else: prefer **upstream** unless a Genie pin or test proves otherwise.
 

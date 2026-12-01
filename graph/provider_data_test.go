@@ -365,6 +365,20 @@ func TestLLMRunnerExecuteModel_DegradesForeignNativeHistory(t *testing.T) {
 	llm, err = run(model.Info{Name: "legacy-model"}, legacy)
 	require.NoError(t, err)
 	require.Equal(t, 1, llm.requests)
+
+	streamModel := &nativeProviderDataTestModel{
+		info: model.Info{Name: "other-model", ProviderDataProtocol: nativeTestProvider},
+		response: &model.Response{
+			Done:    true,
+			Choices: []model.Choice{{Message: model.NewAssistantMessage("done")}},
+		},
+	}
+	streamReq := &model.Request{Messages: history}
+	_, err = generateModelStream(ctx, streamModel, streamReq, span)
+	require.NoError(t, err, "generateModelStream degrades foreign records for direct runModel callers")
+	require.Nil(t, streamModel.last.Messages[1].ProviderData)
+	require.Equal(t, native.Content, streamModel.last.Messages[1].Content)
+	require.NotNil(t, history[1].ProviderData)
 }
 
 func withoutNativeProviderData(messages []model.Message) []model.Message {

@@ -53,7 +53,7 @@ const (
 	MemoryPGVector  MemoryType = "pgvector"
 	MemoryMySQL     MemoryType = "mysql"
 	MemoryMySQLVec  MemoryType = "mysqlvec"
-	MemoryGORM MemoryType = "gorm"
+	MemoryGORM      MemoryType = "gorm"
 	// MemoryChromaDB selects the ChromaDB-backed memory service.
 	MemoryChromaDB MemoryType = "chromadb"
 )
@@ -234,6 +234,9 @@ func newGormMemoryService(cfg MemoryServiceConfig) (memory.Service, error) {
 
 	if cfg.Extractor != nil {
 		opts = append(opts, memorygorm.WithExtractor(cfg.Extractor))
+		opts = append(opts, memorygorm.WithDisableAutoMemoryOnExternalContext(
+			cfg.DisableAutoMemoryOnExternalContext,
+		))
 		if cfg.AsyncMemoryNum > 0 {
 			opts = append(opts, memorygorm.WithAsyncMemoryNum(cfg.AsyncMemoryNum))
 		}
