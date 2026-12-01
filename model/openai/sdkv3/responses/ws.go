@@ -100,6 +100,7 @@ func (s *midTurnSession) Steer(ctx context.Context, input string) error {
 func (m *Model) handleWebSocketStreaming(
 	ctx context.Context,
 	params responses.ResponseNewParams,
+	tools *toolPlan,
 	opts []option.RequestOption,
 	emit func(*model.Response) bool,
 ) {
@@ -107,7 +108,7 @@ func (m *Model) handleWebSocketStreaming(
 	if err != nil {
 		if ctx.Err() == nil {
 			// No command was sent, so HTTP streaming is safe to retry.
-			m.handleStreaming(ctx, params, opts, emit)
+			m.handleStreaming(ctx, params, tools, opts, emit)
 		}
 		return
 	}
@@ -135,7 +136,10 @@ func (m *Model) handleWebSocketStreaming(
 		return
 	}
 
-	acc := &streamAccumulator{doneItems: make(map[int64]responses.ResponseOutputItemUnion)}
+	acc := &streamAccumulator{
+		doneItems: make(map[int64]responses.ResponseOutputItemUnion),
+		tools:     tools,
+	}
 	var initialID, successorID string
 	steerAccepted := false
 	awaitingSuccessor := false
@@ -197,7 +201,10 @@ func (m *Model) handleWebSocketStreaming(
 					return
 				}
 				successorID = id
-				acc = &streamAccumulator{doneItems: make(map[int64]responses.ResponseOutputItemUnion)}
+				acc = &streamAccumulator{
+					doneItems: make(map[int64]responses.ResponseOutputItemUnion),
+					tools:     tools,
+				}
 			}
 			session.setResponseID(id)
 		}

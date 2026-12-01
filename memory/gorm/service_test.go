@@ -12,6 +12,7 @@ package gormmemory
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,11 +21,14 @@ import (
 	"gorm.io/datatypes"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"trpc.group/trpc-go/trpc-agent-go/event"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/memory/extractor"
 	imemory "trpc.group/trpc-go/trpc-agent-go/memory/internal/memory"
 	"trpc.group/trpc-go/trpc-agent-go/model"
+	"trpc.group/trpc-go/trpc-agent-go/session"
 	storagegorm "trpc.group/trpc-go/trpc-agent-go/storage/gorm"
+	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
 
 func testDB(t *testing.T) *gorm.DB {
@@ -679,4 +683,183 @@ func TestService_WithToolExposed_hidesAutoModeDefaults(t *testing.T) {
 		}
 		assert.NotEqual(t, memory.SearchToolName, decl.Name)
 	}
+}
+
+func TestService_WithCustomTool_replacesBuiltIn(t *testing.T) {
+	db := testDB(t)
+	custom := &stubCustomTool{name: memory.SearchToolName}
+	svc, err := NewService(
+		WithDB(db),
+		WithCustomTool(memory.SearchToolName, func() tool.Tool { return custom }),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	tools := svc.Tools()
+	require.NotEmpty(t, tools)
+	found := false
+	for _, tl := range tools {
+		if tl.Declaration().Name == memory.SearchToolName {
+			assert.Same(t, custom, tl)
+			found = true
+		}
+	}
+	assert.True(t, found, "custom search tool should be returned by Tools()")
+}
+
+type trackingExtractor struct {
+	extractCalls atomic.Int32
+}
+
+func (e *trackingExtractor) Extract(
+	_ context.Context,
+	_ []model.Message,
+	_ []*memory.Entry,
+) ([]*extractor.Operation, error) {
+	e.extractCalls.Add(1)
+	return []*extractor.Operation{{
+		Type:   extractor.OperationAdd,
+		Memory: "tracked",
+	}}, nil
+}
+
+func (e *trackingExtractor) ShouldExtract(_ *extractor.ExtractionContext) bool { return true }
+
+func (e *trackingExtractor) SetPrompt(_ string) {}
+
+func (e *trackingExtractor) SetModel(_ model.Model) {}
+
+func (e *trackingExtractor) SetEnabledTools(_ map[string]struct{}) {}
+
+func (e *trackingExtractor) Metadata() map[string]any { return nil }
+
+func TestService_DisableAutoMemoryOnExternalContext_skipsPollutedSession(t *testing.T) {
+	db := testDB(t)
+	ext := &trackingExtractor{}
+	svc, err := NewService(
+		WithDB(db),
+		WithExtractor(ext),
+		WithDisableAutoMemoryOnExternalContext(true),
+		WithAsyncMemoryNum(1),
+		WithMemoryQueueSize(4),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = svc.Close() })
+
+	sess := session.NewSession("app", "user", "session")
+	sess.SetState(memory.SessionStateKeyMemoryMode, []byte(memory.MemoryModePolluted))
+	sess.Events = []event.Event{{
+		Timestamp: time.Now(),
+		Response: &model.Response{
+			Choices: []model.Choice{{Message: model.NewUserMessage("hello")}},
+		},
+	}}
+
+	require.NoError(t, svc.EnqueueAutoMemoryJob(context.Background(), sess))
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, int32(0), ext.extractCalls.Load())
+}
+
+func TestService_UpdateMemory_RotationSemantics(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	softSvc, err := NewService(WithDB(db), WithSoftDelete(true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = softSvc.Close() })
+
+	userKey := memory.UserKey{AppName: "app", UserID: "u-rotate"}
+	require.NoError(t, softSvc.AddMemory(ctx, userKey, "alpha", []string{"t1"}))
+	require.NoError(t, softSvc.AddMemory(ctx, userKey, "beta", []string{"t2"}))
+
+	entries, err := softSvc.ReadMemories(ctx, userKey, 10)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	var alphaEntry, betaEntry *memory.Entry
+	for _, e := range entries {
+		if e.Memory.Memory == "alpha" {
+			alphaEntry = e
+		} else if e.Memory.Memory == "beta" {
+			betaEntry = e
+		}
+	}
+	require.NotNil(t, alphaEntry)
+	require.NotNil(t, betaEntry)
+
+	// Same-ID update (topics change only) updates the active row in place.
+	require.NoError(t, softSvc.UpdateMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: alphaEntry.ID},
+		"alpha",
+		[]string{"t1", "t1-extra"},
+	))
+
+	// Active target conflict leaves both records and UpdateResult unchanged.
+	res := memory.UpdateResult{MemoryID: "unchanged"}
+	err = softSvc.UpdateMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: alphaEntry.ID},
+		"beta",
+		[]string{"t2"},
+		memory.WithUpdateResult(&res),
+	)
+	require.ErrorContains(t, err, "already exists")
+	assert.Equal(t, "unchanged", res.MemoryID)
+
+	// Soft-delete beta, then rotate alpha -> beta (reviving beta and preserving beta's CreatedAt).
+	require.NoError(t, softSvc.DeleteMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: betaEntry.ID},
+	))
+	err = softSvc.UpdateMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: alphaEntry.ID},
+		"beta",
+		[]string{"revived"},
+		memory.WithUpdateResult(&res),
+	)
+	require.NoError(t, err)
+	assert.Equal(t, betaEntry.ID, res.MemoryID)
+
+	// Soft-delete rotation retains a source tombstone for alphaEntry.ID.
+	var alphaRow memoryRow
+	require.NoError(t, db.Unscoped().Table(defaultTableName).
+		Where("memory_id = ?", alphaEntry.ID).First(&alphaRow).Error)
+	assert.True(t, alphaRow.DeletedAt.Valid, "soft-delete rotation must retain source tombstone")
+
+	// A hard-delete service sharing the table rejects the soft-deleted source tombstone.
+	hardSvc, err := NewService(WithDB(db), WithSoftDelete(false), WithSkipDBInit(true))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = hardSvc.Close() })
+	err = hardSvc.UpdateMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: alphaEntry.ID},
+		"gamma",
+		nil,
+	)
+	require.ErrorContains(t, err, "not found")
+
+	// Hard-delete rotation into a soft-deleted target tombstone removes the tombstone and inserts replacement.
+	require.NoError(t, hardSvc.UpdateMemory(
+		ctx,
+		memory.Key{AppName: userKey.AppName, UserID: userKey.UserID, MemoryID: betaEntry.ID},
+		"alpha",
+		[]string{"hard-replaced"},
+		memory.WithUpdateResult(&res),
+	))
+	assert.Equal(t, alphaEntry.ID, res.MemoryID)
+
+	// Add(beta) reactivates beta so both alpha and beta are active.
+	require.NoError(t, softSvc.AddMemory(ctx, userKey, "beta", []string{"t2"}))
+	entries, err = softSvc.ReadMemories(ctx, userKey, 10)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+}
+
+func TestNewService_WithDialectorAndExtraOptions(t *testing.T) {
+	svc, err := NewService(
+		WithDialector(sqlite.Open("file::memory:?cache=shared")),
+		WithExtraOptions("extra"),
+	)
+	require.NoError(t, err)
+	require.NoError(t, svc.Close())
 }

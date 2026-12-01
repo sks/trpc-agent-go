@@ -113,6 +113,20 @@ type TimingInfo struct {
 	ReasoningDuration time.Duration `json:"reasoning_duration,omitempty"`
 }
 
+// PromptCacheAccounting describes whether prompt token counts include cache tokens.
+type PromptCacheAccounting string
+
+const (
+	// PromptCacheAccountingUnspecified means the producer has not declared whether
+	// prompt tokens include cache reads and writes. Its value is the empty string;
+	// it does not imply either inclusive or exclusive accounting.
+	PromptCacheAccountingUnspecified PromptCacheAccounting = ""
+	// PromptCacheAccountingInclusive means prompt tokens include cache reads and writes.
+	PromptCacheAccountingInclusive PromptCacheAccounting = "inclusive"
+	// PromptCacheAccountingExclusive means prompt tokens exclude cache reads and writes.
+	PromptCacheAccountingExclusive PromptCacheAccounting = "exclusive"
+)
+
 // Usage represents token usage information.
 type Usage struct {
 	// PromptTokens is the number of tokens in the prompt.
@@ -130,26 +144,61 @@ type Usage struct {
 	// CompletionTokensDetails is the details of the completion tokens.
 	CompletionTokensDetails CompletionTokensDetails `json:"completion_tokens_details"`
 
-	// CostDetails is optional host-supplied USD cost keyed like Langfuse
-	// usage_details (input, input_cached_tokens, output, output_reasoning_tokens, total).
-	// Providers do not return dollars; hosts that know model rates fill this so the
-	// Langfuse exporter can write langfuse.observation.cost_details without relying
-	// on Langfuse ingest-time pricing. Empty means cost is unknown at call time.
-	CostDetails map[string]float64 `json:"cost_details,omitempty"`
+	// CostDetails holds optional host-supplied USD costs keyed like Langfuse
+	// usage_details. Providers do not return dollars; hosts that know model
+	// rates populate this so the Langfuse exporter can emit
+	// langfuse.observation.cost_details without relying on ingest-time pricing.
+	// Nil means cost is unknown or not supplied by the host, and is omitted
+	// from JSON in Go 1.21 without a custom Usage marshaler (preserving
+	// anonymous struct embedding and Usage == comparability).
+	CostDetails *CostDetails `json:"cost_details,omitempty"`
 
 	// TimingInfo contains detailed timing information for token generation.
 	TimingInfo *TimingInfo `json:"timing_info,omitempty"`
+
+	// PromptCacheAccounting declares whether PromptTokens includes the cache
+	// read and creation counts in PromptTokensDetails.
+	// An empty string means the producer has not provided this information;
+	// it does not imply either inclusive or exclusive accounting. Consumers
+	// should retain their existing fallback for empty or unrecognized values.
+	// The declaration is irrelevant when there are no prompt cache counts.
+	// It is excluded from JSON: decoding into an existing Usage preserves it.
+	// For a full replacement, decode into a fresh Usage or explicitly reset it
+	// to PromptCacheAccountingUnspecified before decoding.
+	PromptCacheAccounting PromptCacheAccounting `json:"-"`
+}
+
+// CostDetails holds optional host-supplied generation costs in USD, keyed to
+// match Langfuse usage_details and cost_details payloads. The zero value
+// represents no cost (unknown or not supplied by the host) and is ignored by
+// telemetry exporters. Individual zero-valued fields are omitted from JSON so
+// exporters emit only known cost components.
+type CostDetails struct {
+	// Input is USD for non-cached prompt tokens.
+	Input float64 `json:"input,omitempty"`
+	// InputCachedTokens is USD for cached prompt tokens.
+	InputCachedTokens float64 `json:"input_cached_tokens,omitempty"`
+	// Output is USD for completion tokens excluding reasoning.
+	Output float64 `json:"output,omitempty"`
+	// OutputReasoningTokens is USD for reasoning/completion reasoning tokens.
+	OutputReasoningTokens float64 `json:"output_reasoning_tokens,omitempty"`
+	// Total is the host's total USD for the call when known.
+	Total float64 `json:"total,omitempty"`
 }
 
 // PromptTokensDetails is the details of the prompt tokens.
 type PromptTokensDetails struct {
-	// CachedTokens is the number of cached tokens in the prompt.
+	// CachedTokens is the number of cached tokens read from prompt cache
+	// (OpenAI-compatible cached_tokens, Gemini cachedContentTokenCount, and a
+	// compatibility alias for Anthropic/Bedrock cache reads).
 	CachedTokens int `json:"cached_tokens"`
-	// CacheWriteTokens is the number of prompt tokens written to the provider cache.
-	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
-	// CacheCreationTokens is the number of tokens used to create the cache (Anthropic).
+	// CacheCreationTokens is the number of prompt tokens written to cache
+	// (e.g., OpenAI/compatible cache_write_tokens or cache_creation_tokens,
+	// Anthropic cache_creation_input_tokens, Bedrock cacheWriteInputTokens).
 	CacheCreationTokens int `json:"cache_creation_tokens,omitempty"`
-	// CacheReadTokens is the number of tokens read from cache (Anthropic).
+	// CacheReadTokens is the number of prompt tokens read from an explicit
+	// provider cache (e.g., Anthropic cache_read_input_tokens, Bedrock
+	// cacheReadInputTokens, or gateway cache_read_tokens).
 	CacheReadTokens int `json:"cache_read_tokens,omitempty"`
 }
 
@@ -231,12 +280,14 @@ func (rsp *Response) Clone() *Response {
 		clone.Choices[i].Delta.ProviderData = choice.Delta.ProviderData.clone()
 	}
 	if rsp.Usage != nil {
-		clone.Usage = &Usage{
-			PromptTokens:            rsp.Usage.PromptTokens,
-			CompletionTokens:        rsp.Usage.CompletionTokens,
-			TotalTokens:             rsp.Usage.TotalTokens,
-			PromptTokensDetails:     rsp.Usage.PromptTokensDetails,
-			CompletionTokensDetails: rsp.Usage.CompletionTokensDetails,
+		// Copy the whole value, including prompt cache accounting, then deep copy pointers.
+		usage := *rsp.Usage
+		usage.CostDetails = nil
+		usage.TimingInfo = nil
+		clone.Usage = &usage
+		if rsp.Usage.CostDetails != nil {
+			costDetails := *rsp.Usage.CostDetails
+			clone.Usage.CostDetails = &costDetails
 		}
 		// Deep copy TimingInfo if present
 		if rsp.Usage.TimingInfo != nil {

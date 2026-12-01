@@ -158,8 +158,7 @@ func transformInvokeAgent(span *tracepb.Span) {
 			// compared to the old behavior (Chat-only token accounting).
 		case semconvtrace.KeyGenAIUsageInputTokens, semconvtrace.KeyGenAIUsageOutputTokens,
 			semconvtrace.KeyGenAIUsageInputTokensCached, semconvtrace.KeyGenAIUsageInputTokensCacheRead,
-			semconvtrace.KeyGenAIUsageInputTokensCacheCreation, semconvtrace.KeyGenAIUsageInputTokensCacheWrite,
-			semconvtrace.KeyGenAIUsageOutputTokensReasoning, semconvtrace.KeyGenAIUsageTotalTokens:
+			semconvtrace.KeyGenAIUsageInputTokensCacheCreation, semconvtrace.KeyGenAIUsageInputTokensCacheAccounting:
 		default:
 			newAttributes = append(newAttributes, attr)
 		}
@@ -185,7 +184,8 @@ type llmSpanCollected struct {
 	outputMessagesOTel *string
 	toolDefinitions    *string
 	usage              usageDetails
-	costDetailsJSON    *string               // host-supplied langfuse.observation.cost_details
+	usageAccounting    string
+	costDetailsJSON    *string              // host-supplied langfuse.observation.cost_details
 	attrs              []*commonpb.KeyValue // non-LLM attributes to keep
 }
 
@@ -211,8 +211,7 @@ func transformCallLLM(span *tracepb.Span) {
 	}
 
 	// observation.usage_details
-	usage := collected.usage.normalized()
-	usage.finalize()
+	usage := collected.usage.normalized(collected.usageAccounting)
 	if !usage.empty() {
 		if usageJSON, err := json.Marshal(usage); err == nil {
 			newAttributes = append(newAttributes, stringKV(observationUsageDetails, string(usageJSON)))
@@ -262,17 +261,13 @@ func collectLLMSpanAttributes(attrs []*commonpb.KeyValue) llmSpanCollected {
 		case semconvtrace.KeyGenAIUsageOutputTokens:
 			c.usage.Output = attr.Value.GetIntValue()
 		case semconvtrace.KeyGenAIUsageInputTokensCached:
-			c.usage.InputCachedTokens = attr.Value.GetIntValue()
+			c.usage.InputCached = attr.Value.GetIntValue()
 		case semconvtrace.KeyGenAIUsageInputTokensCacheRead:
 			c.usage.InputCacheRead = attr.Value.GetIntValue()
 		case semconvtrace.KeyGenAIUsageInputTokensCacheCreation:
 			c.usage.InputCacheCreation = attr.Value.GetIntValue()
-		case semconvtrace.KeyGenAIUsageInputTokensCacheWrite:
-			c.usage.CacheWriteTokens = attr.Value.GetIntValue()
-		case semconvtrace.KeyGenAIUsageOutputTokensReasoning:
-			c.usage.OutputReasoningTokens = attr.Value.GetIntValue()
-		case semconvtrace.KeyGenAIUsageTotalTokens:
-			c.usage.Total = attr.Value.GetIntValue()
+		case semconvtrace.KeyGenAIUsageInputTokensCacheAccounting:
+			c.usageAccounting = attr.Value.GetStringValue()
 		case observationCostDetails:
 			// Lift host cost out of the passthrough bag so we write it once after
 			// usage_details and never duplicate the attribute.

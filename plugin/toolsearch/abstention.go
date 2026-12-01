@@ -8,7 +8,11 @@
 
 package toolsearch
 
-import "strings"
+import (
+	"strings"
+
+	"trpc.group/trpc-go/trpc-agent-go/internal/toolsearch/lexical"
+)
 
 // AbstentionDecider evaluates Stage 2 retrieve-then-decide abstention over
 // scored tool candidates so non-matching queries return 0 tools instead of
@@ -167,9 +171,9 @@ var conversationalStopwords = map[string]struct{}{
 func significantQueryTokens(queries []string) map[string]struct{} {
 	out := make(map[string]struct{})
 	for _, q := range queries {
-		for _, tok := range tokenizeQuery(q) {
+		for _, tok := range lexical.Tokenize(q) {
 			tok = strings.TrimPrefix(tok, "+")
-			for _, sub := range splitRequiredTerm(tok) {
+			for _, sub := range strings.FieldsFunc(tok, func(r rune) bool { return r == '_' || r == '-' }) {
 				if len(sub) < 3 {
 					continue
 				}

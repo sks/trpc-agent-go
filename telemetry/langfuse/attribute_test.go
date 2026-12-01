@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	semconvtrace "trpc.group/trpc-go/trpc-agent-go/telemetry/semconv/trace"
 )
 
 func TestConstants(t *testing.T) {
@@ -110,9 +111,10 @@ func TestConstantNamingConvention(t *testing.T) {
 
 func TestUsageDetailsNormalized(t *testing.T) {
 	tests := []struct {
-		name  string
-		usage usageDetails
-		want  usageDetails
+		name       string
+		usage      usageDetails
+		accounting string
+		want       usageDetails
 	}{
 		{
 			name:  "without cache",
@@ -121,43 +123,120 @@ func TestUsageDetailsNormalized(t *testing.T) {
 		},
 		{
 			name:  "inclusive cached input",
-			usage: usageDetails{Input: 100, Output: 50, InputCachedTokens: 30},
-			want:  usageDetails{Input: 70, Output: 50, InputCachedTokens: 30},
-		},
-		{
-			name: "inclusive cache write and reasoning output",
-			usage: usageDetails{
-				Input:                 100,
-				InputCachedTokens:     20,
-				CacheWriteTokens:      10,
-				Output:                50,
-				OutputReasoningTokens: 15,
-			},
-			want: usageDetails{
-				Input:                 70,
-				InputCachedTokens:     20,
-				CacheWriteTokens:      10,
-				Output:                35,
-				OutputReasoningTokens: 15,
-			},
+			usage: usageDetails{Input: 100, Output: 50, InputCached: 30},
+			want:  usageDetails{Input: 70, Output: 50, InputCached: 30},
 		},
 		{
 			name:  "all input cached",
-			usage: usageDetails{Input: 30, Output: 10, InputCachedTokens: 30},
-			want:  usageDetails{Output: 10, InputCachedTokens: 30},
+			usage: usageDetails{Input: 30, Output: 10, InputCached: 30},
+			want:  usageDetails{Output: 10, InputCached: 30},
 		},
 		{
 			name:  "cached input exceeds input",
-			usage: usageDetails{Input: 20, Output: 10, InputCachedTokens: 30},
-			want:  usageDetails{Output: 10, InputCachedTokens: 30},
+			usage: usageDetails{Input: 20, Output: 10, InputCached: 30},
+			want:  usageDetails{Output: 10, InputCached: 30},
+		},
+		{
+			name: "explicit inclusive write-only deducts cache creation from input",
+			usage: usageDetails{
+				Input:              1774,
+				Output:             5,
+				InputCacheCreation: 1771,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingInclusive,
+			want: usageDetails{
+				Input:              3,
+				Output:             5,
+				InputCacheCreation: 1771,
+			},
+		},
+		{
+			name: "explicit inclusive cached and cache creation deducts both",
+			usage: usageDetails{
+				Input:              3211,
+				Output:             28,
+				InputCached:        3170,
+				InputCacheCreation: 38,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingInclusive,
+			want: usageDetails{
+				Input:              3,
+				Output:             28,
+				InputCached:        3170,
+				InputCacheCreation: 38,
+			},
+		},
+		{
+			name: "explicit inclusive cache read drops alias and deducts read and creation",
+			usage: usageDetails{
+				Input:              3193,
+				Output:             24,
+				InputCached:        3167,
+				InputCacheRead:     3167,
+				InputCacheCreation: 23,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingInclusive,
+			want: usageDetails{
+				Input:              3,
+				Output:             24,
+				InputCacheRead:     3167,
+				InputCacheCreation: 23,
+			},
+		},
+		{
+			name: "explicit exclusive cache creation preserves input",
+			usage: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCacheCreation: 80,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingExclusive,
+			want: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCacheCreation: 80,
+			},
+		},
+		{
+			name: "explicit exclusive cached and creation preserve both buckets",
+			usage: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCached:        70,
+				InputCacheCreation: 10,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingExclusive,
+			want: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCached:        70,
+				InputCacheCreation: 10,
+			},
+		},
+		{
+			name: "explicit exclusive cache details drop cached alias and preserve input",
+			usage: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCached:        70,
+				InputCacheRead:     70,
+				InputCacheCreation: 10,
+			},
+			accounting: semconvtrace.ValueGenAIUsageInputTokensCacheAccountingExclusive,
+			want: usageDetails{
+				Input:              20,
+				Output:             10,
+				InputCacheRead:     70,
+				InputCacheCreation: 10,
+			},
 		},
 		{
 			name: "provider cache read replaces compatibility alias",
 			usage: usageDetails{
-				Input:             20,
-				Output:            10,
-				InputCachedTokens: 80,
-				InputCacheRead:    80,
+				Input:          20,
+				Output:         10,
+				InputCached:    80,
+				InputCacheRead: 80,
 			},
 			want: usageDetails{
 				Input:          20,
@@ -179,11 +258,40 @@ func TestUsageDetailsNormalized(t *testing.T) {
 			},
 		},
 		{
+			name: "undeclared accounting preserves legacy cached and creation buckets",
+			usage: usageDetails{
+				Input:              100,
+				Output:             10,
+				InputCached:        80,
+				InputCacheCreation: 10,
+			},
+			want: usageDetails{
+				Input:              100,
+				Output:             10,
+				InputCacheCreation: 10,
+			},
+		},
+		{
+			name: "unknown accounting preserves legacy cached and creation buckets",
+			usage: usageDetails{
+				Input:              100,
+				Output:             10,
+				InputCached:        80,
+				InputCacheCreation: 10,
+			},
+			accounting: "unknown",
+			want: usageDetails{
+				Input:              100,
+				Output:             10,
+				InputCacheCreation: 10,
+			},
+		},
+		{
 			name: "provider cache details take precedence",
 			usage: usageDetails{
 				Input:              20,
 				Output:             10,
-				InputCachedTokens:  70,
+				InputCached:        70,
 				InputCacheRead:     70,
 				InputCacheCreation: 10,
 			},
@@ -198,7 +306,7 @@ func TestUsageDetailsNormalized(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, tt.usage.normalized())
+			assert.Equal(t, tt.want, tt.usage.normalized(tt.accounting))
 		})
 	}
 }

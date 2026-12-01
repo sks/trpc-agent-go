@@ -1021,10 +1021,6 @@ func TestBuildResponseAttributes(t *testing.T) {
 						CachedTokens:        7,
 						CacheReadTokens:     11,
 						CacheCreationTokens: 13,
-						CacheWriteTokens:    17,
-					},
-					CompletionTokensDetails: model.CompletionTokensDetails{
-						ReasoningTokens: 5,
 					},
 				},
 			},
@@ -1060,7 +1056,7 @@ func TestBuildResponseAttributes(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			attrs := buildResponseAttributes(tt.rsp, semconvtrace.ValueDefaultErrorType)
+			attrs := buildResponseAttributes(tt.rsp, semconvtrace.ValueDefaultErrorType, nil)
 			if tt.rsp == nil {
 				require.Nil(t, attrs)
 			} else {
@@ -1086,12 +1082,6 @@ func TestBuildResponseAttributes(t *testing.T) {
 					}
 					if tt.rsp.Usage.PromptTokensDetails.CacheCreationTokens != 0 {
 						require.True(t, hasAttr(attrs, semconvtrace.KeyGenAIUsageInputTokensCacheCreation, int64(tt.rsp.Usage.PromptTokensDetails.CacheCreationTokens)))
-					}
-					if tt.rsp.Usage.PromptTokensDetails.CacheWriteTokens != 0 {
-						require.True(t, hasAttr(attrs, semconvtrace.KeyGenAIUsageInputTokensCacheWrite, int64(tt.rsp.Usage.PromptTokensDetails.CacheWriteTokens)))
-					}
-					if tt.rsp.Usage.CompletionTokensDetails.ReasoningTokens != 0 {
-						require.True(t, hasAttr(attrs, semconvtrace.KeyGenAIUsageOutputTokensReasoning, int64(tt.rsp.Usage.CompletionTokensDetails.ReasoningTokens)))
 					}
 				}
 			}
@@ -1318,7 +1308,7 @@ func TestBuildResponseAttributes_JSONMarshalPaths(t *testing.T) {
 		Model:   "gpt-4",
 		Choices: []model.Choice{{Message: model.Message{Role: model.RoleAssistant, Content: "test"}}},
 	}
-	attrs := buildResponseAttributes(rsp, semconvtrace.ValueDefaultErrorType)
+	attrs := buildResponseAttributes(rsp, semconvtrace.ValueDefaultErrorType, nil)
 	require.NotNil(t, attrs)
 
 	// Verify LLM response attribute is set
@@ -1348,14 +1338,14 @@ func TestBuildResponseAttributes_EmitsCostDetails(t *testing.T) {
 			PromptTokens:     100,
 			CompletionTokens: 20,
 			TotalTokens:      120,
-			CostDetails: map[string]float64{
-				"input":  0.0002,
-				"output": 0.00024,
-				"total":  0.00044,
+			CostDetails: &model.CostDetails{
+				Input:  0.0002,
+				Output: 0.00024,
+				Total:  0.00044,
 			},
 		},
 	}
-	attrs := buildResponseAttributes(rsp, semconvtrace.ValueDefaultErrorType)
+	attrs := buildResponseAttributes(rsp, semconvtrace.ValueDefaultErrorType, nil)
 
 	var costJSON string
 	for _, attr := range attrs {
@@ -1368,6 +1358,44 @@ func TestBuildResponseAttributes_EmitsCostDetails(t *testing.T) {
 	var got map[string]float64
 	require.NoError(t, json.Unmarshal([]byte(costJSON), &got))
 	require.InDelta(t, 0.00044, got["total"], 1e-12)
+
+	emptyUsageRsp := &model.Response{
+		ID:      "resp-empty-usage",
+		Model:   "gpt-5.6-terra",
+		Usage:   &model.Usage{},
+		Choices: []model.Choice{{Message: model.NewAssistantMessage("ok")}},
+	}
+	emptyAttrs := buildResponseAttributes(emptyUsageRsp, semconvtrace.ValueDefaultErrorType, nil)
+	for _, attr := range emptyAttrs {
+		require.NotEqual(t, "langfuse.observation.cost_details", string(attr.Key))
+		if attr.Key == semconvtrace.KeyLLMResponse {
+			require.NotContains(t, attr.Value.AsString(), "cost_details")
+		}
+	}
+
+	var state ChatTraceState
+	_ = buildResponseAttributes(rsp, semconvtrace.ValueDefaultErrorType, &state)
+	require.True(t, state.costDetailsWritten)
+	timingOnlyAttrs := buildResponseAttributes(&model.Response{
+		Usage: &model.Usage{TimingInfo: &model.TimingInfo{FirstTokenDuration: time.Millisecond}},
+	}, semconvtrace.ValueDefaultErrorType, &state)
+	for _, attr := range timingOnlyAttrs {
+		require.NotEqual(t, "langfuse.observation.cost_details", string(attr.Key))
+	}
+	require.True(t, state.costDetailsWritten)
+
+	replacedAttrs := buildResponseAttributes(&model.Response{
+		Usage: &model.Usage{PromptTokens: 100, CompletionTokens: 20},
+	}, semconvtrace.ValueDefaultErrorType, &state)
+	var cleared bool
+	for _, attr := range replacedAttrs {
+		if string(attr.Key) == "langfuse.observation.cost_details" {
+			require.Empty(t, attr.Value.AsString())
+			cleared = true
+		}
+	}
+	require.True(t, cleared)
+	require.False(t, state.costDetailsWritten)
 }
 
 func TestTrace_AdditionalBranches(t *testing.T) {
