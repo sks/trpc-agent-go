@@ -42,7 +42,7 @@ var (
 var Default Logger = zap.New(
 	zapcore.NewCore(
 		zapcore.NewConsoleEncoder(encoderConfig),
-		zapcore.AddSync(os.Stdout),
+		zapcore.AddSync(os.Stderr),
 		zapLevel,
 	),
 	zap.AddCaller(),
@@ -55,7 +55,7 @@ var Default Logger = zap.New(
 var ContextDefault Logger = zap.New(
 	zapcore.NewCore(
 		zapcore.NewConsoleEncoder(encoderConfig),
-		zapcore.AddSync(os.Stdout),
+		zapcore.AddSync(os.Stderr),
 		zapLevel,
 	),
 	zap.AddCaller(),

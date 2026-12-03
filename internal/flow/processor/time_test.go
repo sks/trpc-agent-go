@@ -485,3 +485,36 @@ func TestTimeRequestProcessor_InvalidTimezone(t *testing.T) {
 		t.Errorf("Expected UTC fallback, got: %s", result)
 	}
 }
+
+func TestTimeRequestProcessor_ProcessRequest_PinsInvocationTimeAcrossTurns(t *testing.T) {
+	processor := NewTimeRequestProcessor(
+		WithAddCurrentTime(true),
+		WithTimeFormat("2006-01-02 15:04:05.000000000"),
+		WithTimePromptPlacement(TimePromptPlacementUser),
+	)
+	inv := agent.NewInvocation()
+	req := &model.Request{
+		Messages: []model.Message{
+			model.NewSystemMessage("Stable system"),
+			model.NewUserMessage("Hello"),
+		},
+	}
+
+	processor.ProcessRequest(context.Background(), inv, req, nil)
+	firstUserContent := req.Messages[1].Content
+
+	time.Sleep(2 * time.Millisecond)
+
+	// Second call in the same invocation (e.g. after tool execution) must keep
+	// the initial user message byte-identical for KV prefix cache reuse.
+	req2 := &model.Request{
+		Messages: []model.Message{
+			model.NewSystemMessage("Stable system"),
+			model.NewUserMessage("Hello"),
+		},
+	}
+	processor.ProcessRequest(context.Background(), inv, req2, nil)
+	if req2.Messages[1].Content != firstUserContent {
+		t.Fatalf("expected user message timestamp to remain byte-stable within invocation, got %q vs %q", req2.Messages[1].Content, firstUserContent)
+	}
+}

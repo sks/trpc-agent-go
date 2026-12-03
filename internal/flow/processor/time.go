@@ -23,6 +23,11 @@ import (
 const (
 	defaultCurrentDateFormat = "2006-01-02"
 
+	// invocationTimeStateKey caches the formatted request timestamp across
+	// multi-turn tool calls within a single agent.Invocation so the user/system
+	// prompt prefix remains byte-identical for KV prefix caching.
+	invocationTimeStateKey = "__trpc_agent_internal_invocation_time__"
+
 	// TimePromptPlacementSystem keeps the historical behavior of adding clock
 	// context to the last system message.
 	TimePromptPlacementSystem TimePromptPlacement = "system"
@@ -138,8 +143,10 @@ func (p *TimeRequestProcessor) ProcessRequest(
 		agentName,
 	)
 
-	// Get current time with timezone support.
-	currentTime := p.getCurrentTime()
+	// Get current time with timezone support, pinned per invocation so
+	// multi-turn tool loops do not mutate the user/system message timestamp on
+	// every second and invalidate provider KV prefix caches.
+	currentTime := p.getCurrentTimeForInvocation(invocation)
 	timeContent := p.formatTimePrompt(currentTime)
 
 	if p.PromptPlacement == TimePromptPlacementUser {
@@ -147,6 +154,21 @@ func (p *TimeRequestProcessor) ProcessRequest(
 		return
 	}
 	p.addTimeToSystemMessage(req, timeContent)
+}
+
+func (p *TimeRequestProcessor) getCurrentTimeForInvocation(invocation *agent.Invocation) string {
+	if invocation != nil {
+		if cached, ok := invocation.GetState(invocationTimeStateKey); ok {
+			if s, ok := cached.(string); ok && s != "" {
+				return s
+			}
+		}
+	}
+	currentTime := p.getCurrentTime()
+	if invocation != nil && currentTime != "" {
+		invocation.SetState(invocationTimeStateKey, currentTime)
+	}
+	return currentTime
 }
 
 // SupportsContextCompactionRebuild reports that time decoration can be safely
@@ -260,7 +282,11 @@ func (p *TimeRequestProcessor) addTimeToUserMessage(req *model.Request, timeCont
 
 // containsTimeInfo checks if the given content already contains the time information.
 func containsTimeInfo(content, timeInfo string) bool {
-	// Extract just the time part for comparison.
+	if strings.Contains(content, "The current time is: ") ||
+		strings.Contains(content, "The current date is: ") {
+		return true
+	}
 	timePart := strings.TrimPrefix(timeInfo, "The current time is: ")
+	timePart = strings.TrimPrefix(timePart, "The current date is: ")
 	return strings.Contains(content, timePart)
 }
