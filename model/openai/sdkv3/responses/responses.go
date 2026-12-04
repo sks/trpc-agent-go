@@ -14,9 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"reflect"
+	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 	"trpc.group/trpc-go/trpc-agent-go/internal/modelrequest"
@@ -30,7 +32,7 @@ type builtinTools = modelrequest.BuiltinTools
 // It supports concurrent requests.
 type Model struct {
 	builtinTools
-	client                    openai.Client
+	service                   responses.ResponseService
 	name                      string
 	store                     bool
 	crossModelReasoningPolicy CrossModelReasoningPolicy
@@ -59,7 +61,7 @@ func New(name string, opts ...Option) *Model {
 	clientOpts = append(clientOpts, o.openaiOptions...)
 	return &Model{
 		builtinTools:              builtinTools(o.toolSearch.mode == toolSearchClient),
-		client:                    openai.NewClient(clientOpts...),
+		service:                   newResponseService(clientOpts...),
 		name:                      name,
 		store:                     o.store,
 		crossModelReasoningPolicy: o.crossModelReasoningPolicy,
@@ -67,6 +69,66 @@ func New(name string, opts ...Option) *Model {
 		extraFields:               o.extraFields,
 		toolSearch:                o.toolSearch,
 	}
+}
+
+// newResponseService constructs a responses.ResponseService with the same
+// environment and layering defaults as openai.NewClient without importing the
+// monolithic root github.com/openai/openai-go/v3 package.
+func newResponseService(opts ...option.RequestOption) responses.ResponseService {
+	defaults := []option.RequestOption{option.WithEnvironmentProduction()}
+	if !hasEnvironmentDefaultsDisabledMarker(opts) {
+		if v, ok := os.LookupEnv("OPENAI_BASE_URL"); ok {
+			defaults = append(defaults, option.WithBaseURL(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_API_KEY"); ok {
+			defaults = append(defaults, option.WithAPIKey(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_ADMIN_KEY"); ok {
+			defaults = append(defaults, option.WithAdminAPIKey(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_ORG_ID"); ok {
+			defaults = append(defaults, option.WithOrganization(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_PROJECT_ID"); ok {
+			defaults = append(defaults, option.WithProject(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_WEBHOOK_SECRET"); ok {
+			defaults = append(defaults, option.WithWebhookSecret(v))
+		}
+		if v, ok := os.LookupEnv("OPENAI_CUSTOM_HEADERS"); ok {
+			for _, line := range strings.Split(v, "\n") {
+				if k, val, found := strings.Cut(line, ":"); found {
+					defaults = append(defaults, option.WithHeader(strings.TrimSpace(k), strings.TrimSpace(val)))
+				}
+			}
+		}
+	}
+	// Wrap defaults in their own inherited option layer (via NewResponseService)
+	// so provider options such as azure.WithEndpoint or option.WithWorkloadIdentity
+	// clear inherited ambient credentials while preserving same-layer conflicts.
+	inheritedDefaults := responses.NewResponseService(defaults...).Options
+	return responses.NewResponseService(append(inheritedDefaults, opts...)...)
+}
+
+func hasEnvironmentDefaultsDisabledMarker(opt any) bool {
+	if opt == nil {
+		return false
+	}
+	v := reflect.ValueOf(opt)
+	if v.Kind() != reflect.Slice {
+		return false
+	}
+	switch v.Type().Name() {
+	case "environmentDefaultsDisabledOption":
+		return true
+	case "", "optionLayer":
+		for i := 0; i < v.Len(); i++ {
+			if hasEnvironmentDefaultsDisabledMarker(v.Index(i).Interface()) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Info implements model.Model.
@@ -177,7 +239,7 @@ func (m *Model) handleNonStreaming(
 	opts []option.RequestOption,
 	emit func(*model.Response) bool,
 ) {
-	resp, err := m.client.Responses.New(ctx, params, opts...)
+	resp, err := m.service.New(ctx, params, opts...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return
@@ -240,7 +302,7 @@ func apiErrorResponse(err error) *model.Response {
 		Message: err.Error(),
 		Type:    model.ErrorTypeAPIError,
 	}
-	var apiErr *openai.Error
+	var apiErr *responses.Error
 	if errors.As(err, &apiErr) {
 		respErr.Message = apiErr.Message
 		if apiErr.Type != "" {
