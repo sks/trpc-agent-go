@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	imodelrequest "trpc.group/trpc-go/trpc-agent-go/internal/modelrequest"
 	"trpc.group/trpc-go/trpc-agent-go/internal/providerdata"
@@ -417,7 +417,7 @@ func (p *toolPlanner) addTopLevel(e toolEntry) error {
 	}
 	p.plan.exposedFlat[fn.Name] = true
 	if e.deferred {
-		fn.DeferLoading = openai.Bool(true)
+		fn.DeferLoading = param.NewOpt(true)
 	}
 	p.topLevel[fn.Name] = struct{}{}
 	p.plan.params = append(p.plan.params, responses.ToolUnionParam{OfFunction: &fn})
@@ -500,7 +500,7 @@ func (m *Model) toolSearchParam() responses.ToolUnionParam {
 	if m.toolSearch.mode == toolSearchClient {
 		return responses.ToolUnionParam{OfToolSearch: &responses.ToolSearchToolParam{
 			Execution:   responses.ToolSearchToolExecutionClient,
-			Description: openai.String(clientToolSearchDescription),
+			Description: param.NewOpt(clientToolSearchDescription),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -525,13 +525,13 @@ func namespaceFunctionParam(name string, decl *tool.Declaration, deferred bool) 
 	fn := responses.NamespaceToolToolFunctionParam{
 		Name:       name,
 		Parameters: parameters,
-		Strict:     openai.Bool(false),
+		Strict:     param.NewOpt(false),
 	}
 	if decl.Description != "" {
-		fn.Description = openai.String(decl.Description)
+		fn.Description = param.NewOpt(decl.Description)
 	}
 	if deferred {
-		fn.DeferLoading = openai.Bool(true)
+		fn.DeferLoading = param.NewOpt(true)
 	}
 	return fn, nil
 }

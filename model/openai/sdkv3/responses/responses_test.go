@@ -15,6 +15,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -748,4 +750,92 @@ func TestGenerateContent_StreamingCacheWriteTokens(t *testing.T) {
 	require.Equal(t, 0, final.Usage.PromptTokensDetails.CacheReadTokens)
 	require.Equal(t, 256, final.Usage.PromptTokensDetails.CacheCreationTokens)
 	require.Equal(t, 60, final.Usage.CompletionTokensDetails.ReasoningTokens)
+}
+
+func TestNewResponseService_EnvironmentDefaultsAndOverrides(t *testing.T) {
+	var gotAuth, gotOrg, gotProj, gotCustom string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotOrg = r.Header.Get("OpenAI-Organization")
+		gotProj = r.Header.Get("OpenAI-Project")
+		gotCustom = r.Header.Get("X-Custom-Env")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"r_env","status":"completed","output":[]}`)
+	}))
+	defer srv.Close()
+
+	t.Setenv("OPENAI_BASE_URL", srv.URL)
+	t.Setenv("OPENAI_API_KEY", "env-key")
+	t.Setenv("OPENAI_ADMIN_KEY", "env-admin-key")
+	t.Setenv("OPENAI_ORG_ID", "org-env")
+	t.Setenv("OPENAI_PROJECT_ID", "proj-env")
+	t.Setenv("OPENAI_WEBHOOK_SECRET", "whsec-env")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Custom-Env: env-val\nmalformed-line")
+
+	m := New("gpt-5", WithOpenAIOptions(option.WithMaxRetries(0)))
+	ch, err := m.GenerateContent(context.Background(), &model.Request{
+		Messages: []model.Message{model.NewUserMessage("hi")},
+	})
+	require.NoError(t, err)
+	resps := collect(t, ch)
+	require.NotEmpty(t, resps)
+	require.Nil(t, resps[len(resps)-1].Error)
+	require.Equal(t, "Bearer env-key", gotAuth)
+	require.Equal(t, "org-env", gotOrg)
+	require.Equal(t, "proj-env", gotProj)
+	require.Equal(t, "env-val", gotCustom)
+
+	// Explicit WithAPIKey overrides ambient OPENAI_API_KEY.
+	mOverride := New("gpt-5", WithAPIKey("explicit-key"), WithOpenAIOptions(option.WithMaxRetries(0)))
+	chOverride, err := mOverride.GenerateContent(context.Background(), &model.Request{
+		Messages: []model.Message{model.NewUserMessage("hi")},
+	})
+	require.NoError(t, err)
+	respsOverride := collect(t, chOverride)
+	require.NotEmpty(t, respsOverride)
+	require.Nil(t, respsOverride[len(respsOverride)-1].Error)
+	require.Equal(t, "Bearer explicit-key", gotAuth)
+}
+
+type environmentDefaultsDisabledOption []option.RequestOption
+type optionLayer []any
+
+type unrelatedSlice []string
+
+func TestNewResponseService_EnvironmentDefaultsDisabled(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "http://127.0.0.1:1")
+	t.Setenv("OPENAI_API_KEY", "ambient-openai-key")
+	t.Setenv("OPENAI_ORG_ID", "ambient-org")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Custom-Env: should-not-leak")
+
+	// Simulate provider marker (such as azure.WithEndpoint / bedrock.WithLoadDefaultConfig)
+	// directly and nested inside an optionLayer without pulling Azure/AWS SDKs into go.mod.
+	require.False(t, hasEnvironmentDefaultsDisabledMarker(nil))
+	require.False(t, hasEnvironmentDefaultsDisabledMarker(option.WithMaxRetries(0)))
+	require.False(t, hasEnvironmentDefaultsDisabledMarker(unrelatedSlice{"x"}))
+	require.True(t, hasEnvironmentDefaultsDisabledMarker(environmentDefaultsDisabledOption{}))
+	require.True(t, hasEnvironmentDefaultsDisabledMarker(optionLayer{nil, environmentDefaultsDisabledOption{}}))
+
+	// Verify RequestOption slice traversal across ordinary layers.
+	ordinaryLayer := responses.NewResponseService(option.WithMaxRetries(0)).Options
+	require.False(t, hasEnvironmentDefaultsDisabledMarker([]option.RequestOption{nil, option.WithMaxRetries(0)}))
+	require.False(t, hasEnvironmentDefaultsDisabledMarker(ordinaryLayer))
+}
+
+func TestPackageDoesNotImportRootOpenAIGO(t *testing.T) {
+	out, err := exec.Command("go", "list", "-mod=readonly", "-deps", ".").CombinedOutput()
+	require.NoError(t, err, string(out))
+	deps := make(map[string]bool)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		deps[strings.TrimSpace(line)] = true
+	}
+	for _, forbidden := range []string{
+		"github.com/openai/openai-go/v3",
+		"github.com/openai/openai-go/v3/live",
+		"github.com/openai/openai-go/v3/realtime",
+		"github.com/openai/openai-go/v3/conversations",
+		"github.com/openai/openai-go/v3/webhooks",
+	} {
+		require.False(t, deps[forbidden], "responses adapter must not pull in %s", forbidden)
+	}
 }
