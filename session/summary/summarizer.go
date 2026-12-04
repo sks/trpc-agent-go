@@ -1817,6 +1817,8 @@ func (s *sessionSummarizer) buildCacheSafeForkRequest(
 	return s.buildCacheSafeForkRequestWithMessages(parent, nil)
 }
 
+const defaultCacheSafeForkMaxTokens = 2048
+
 func (s *sessionSummarizer) buildCacheSafeForkRequestWithMessages(
 	parent *model.Request,
 	messages []model.Message,
@@ -1838,6 +1840,11 @@ func (s *sessionSummarizer) buildCacheSafeForkRequestWithMessages(
 	request.Messages = append(request.Messages, model.NewUserMessage(userPrompt))
 	request.GenerationConfig.Stream = false
 	request.StructuredOutput = nil
+	maxTokens := defaultCacheSafeForkMaxTokens
+	if request.GenerationConfig.MaxTokens != nil && *request.GenerationConfig.MaxTokens < maxTokens {
+		maxTokens = *request.GenerationConfig.MaxTokens
+	}
+	request.GenerationConfig.MaxTokens = &maxTokens
 	return request, nil
 }
 
