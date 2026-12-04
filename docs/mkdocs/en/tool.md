@@ -2484,6 +2484,22 @@ ts := toolsearch.New(presetTools,
 | `WithEmbeddingFailOpen()` | On embedding failure, fall back to keyword matching (only effective when `WithSemanticToolIndex` is set). |
 | `WithName(name)` | Override the default plugin name `tool_search` (must be unique within a Runner). |
 
+Retrieve-then-decide abstention options: `WithAbstentionConfig(AbstentionConfig{...})` enables
+abstention at the plugin level, and `WithAbstentionDecider(decider)` injects a custom decider;
+the semantic index also accepts `WithSemanticAbstentionConfig` / `WithSemanticAbstentionDecider`.
+The config covers `MinScore` (minimum score for the top candidate), `MinScoreGap` (minimum lead
+over the strongest candidate from a *different* tool family — a close runner-up in the same
+family does not fail this gate), `RequireLexicalOverlap` (require literal query overlap with the
+tool name/description), `HighConfidenceFloor` (scores above this floor bypass the gap and lexical
+gates; the 0.85 default applies only when the top score is normalized, i.e. `<= 1.0` — keyword
+scores are integers including namespace bias, so set the floor explicitly on that path), and
+`TopFamilies` (two-stage family narrowing; families follow `mcp__<server>__`, prefix, or `.`
+separators). Keyword search passes integer relevance scores; semantic search passes vector-store
+similarity scores, so choose `MinScore`/`MinScoreGap`/`HighConfidenceFloor` values for each path
+accordingly. Abstention is per query with OR semantics across `queries`: each query's ranked
+candidates are gated independently, a tool accepted by any query is kept, and a query that fails
+any applicable gate returns no tools instead of top-K false positives.
+
 ##### Semantic (Embedding) Search
 
 By default the `tool_search` `queries` path ranks deferred tools with a
