@@ -17,44 +17,15 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-ego/gse"
 	"trpc.group/trpc-go/trpc-agent-go/memory"
 	"trpc.group/trpc-go/trpc-agent-go/memory/extractor"
 	memorytool "trpc.group/trpc-go/trpc-agent-go/memory/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 )
-
-var (
-	seg     gse.Segmenter
-	segOnce sync.Once
-	segErr  error
-)
-
-func getSegmenter() (*gse.Segmenter, error) {
-	segOnce.Do(func() {
-		segErr = seg.LoadDict()
-	})
-	if segErr != nil {
-		return nil, fmt.Errorf(
-			"load segmenter dict failed: %w", segErr,
-		)
-	}
-	return &seg, nil
-}
-
-// resetSegmenter resets the segmenter state so that the next
-// getSegmenter call re-initialises. This is only intended for
-// testing error paths.
-func resetSegmenter() {
-	segOnce = sync.Once{}
-	segErr = nil
-	seg = gse.Segmenter{}
-}
 
 const (
 	// DefaultMemoryLimit is the default limit of memories per user.
@@ -528,36 +499,27 @@ func containsCJKText(text string) bool {
 }
 
 func segmentCJKTokens(text string, keepSingleCJKRune bool) []string {
-	s, err := getSegmenter()
-	if err != nil {
-		return collectRawCJKSegments(text, keepSingleCJKRune)
-	}
-	words := s.CutSearch(text, true)
-	tokens := make([]string, 0, len(words))
-	for _, word := range words {
-		token := normalizeSegmentToken(word)
-		if token == "" || isPunctToken(token) {
+	segments := collectCJKSegments(text)
+	tokens := make([]string, 0, len(segments)*2)
+	for _, seg := range segments {
+		runes := []rune(seg)
+		if !keepSingleCJKRune && len(runes) < minCJKTokenLen {
 			continue
 		}
-		if isASCIIAlnumToken(token) {
-			// Latin tokens inside mixed Han/Latin text are emitted by
-			// collectEnglishTokens later in tokenizePrimarySearchText.
-			// Skipping them here prevents double-counting in the
-			// deduplicate=false scoring paths (buildFieldSearchStats),
-			// which would otherwise inflate BM25 term frequencies and
-			// document lengths for mixed-language memories.
+		if len(runes) == 1 {
+			if !isCJKStopword(seg) {
+				tokens = append(tokens, seg)
+			}
 			continue
 		}
-		if isCJKToken(token) {
-			if !keepSingleCJKRune &&
-				utf8.RuneCountInString(token) < minCJKTokenLen {
-				continue
-			}
-			if isCJKStopword(token) {
-				continue
+		// Emit overlapping CJK character bigrams so multi-word Chinese/Japanese
+		// spans match 2-character query words without a 450 KB embedded HMM dict.
+		for i := 0; i+1 < len(runes); i++ {
+			bg := string(runes[i : i+2])
+			if !isCJKStopword(bg) {
+				tokens = append(tokens, bg)
 			}
 		}
-		tokens = append(tokens, token)
 	}
 	return tokens
 }
