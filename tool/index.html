@@ -8921,6 +8921,21 @@ toolset behind two function tools — <code>tool_search</code> and <code>call_to
 </tr>
 </tbody>
 </table>
+<p>Retrieve-then-decide abstention options: <code>WithAbstentionConfig(AbstentionConfig{...})</code> enables
+abstention at the plugin level, and <code>WithAbstentionDecider(decider)</code> injects a custom decider;
+the semantic index also accepts <code>WithSemanticAbstentionConfig</code> / <code>WithSemanticAbstentionDecider</code>.
+The config covers <code>MinScore</code> (minimum score for the top candidate), <code>MinScoreGap</code> (minimum lead
+over the strongest candidate from a <em>different</em> tool family — a close runner-up in the same
+family does not fail this gate), <code>RequireLexicalOverlap</code> (require literal query overlap with the
+tool name/description), <code>HighConfidenceFloor</code> (scores above this floor bypass the gap and lexical
+gates; the 0.85 default applies only when the top score is normalized, i.e. <code>&lt;= 1.0</code> — keyword
+scores are integers including namespace bias, so set the floor explicitly on that path), and
+<code>TopFamilies</code> (two-stage family narrowing; families follow <code>mcp__&lt;server&gt;__</code>, prefix, or <code>.</code>
+separators). Keyword search passes integer relevance scores; semantic search passes vector-store
+similarity scores, so choose <code>MinScore</code>/<code>MinScoreGap</code>/<code>HighConfidenceFloor</code> values for each path
+accordingly. Abstention is per query with OR semantics across <code>queries</code>: each query's ranked
+candidates are gated independently, a tool accepted by any query is kept, and a query that fails
+any applicable gate returns no tools instead of top-K false positives.</p>
 <h5 id="semantic-embedding-search">Semantic (Embedding) Search</h5>
 <p>By default the <code>tool_search</code> <code>queries</code> path ranks deferred tools with a
 built-in keyword matcher. Passing <code>WithSemanticToolIndex(...)</code> switches ranking to
@@ -10026,7 +10041,7 @@ explicitly at the right time.</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_datetime" title="November 30, 2026 07:46:42 UTC">2026-11-30 07:46:42</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_datetime" title="December 4, 2026 05:08:27 UTC">2026-12-04 05:08:27</span>
   </span>
 
     

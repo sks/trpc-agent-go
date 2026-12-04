@@ -8658,6 +8658,18 @@ Agent，模型会看到两条不同路径：<code>transfer_to_agent</code> 和�
 </tr>
 </tbody>
 </table>
+<p>检索后判定（abstention）选项：<code>WithAbstentionConfig(AbstentionConfig{...})</code> 在插件级开启，
+<code>WithAbstentionDecider(decider)</code> 可注入自定义判定器；语义索引级还可通过
+<code>WithSemanticAbstentionConfig</code> / <code>WithSemanticAbstentionDecider</code> 配置。配置包含
+<code>MinScore</code>（最高分候选的最低分数）、<code>MinScoreGap</code>（最高分与<strong>其他工具家族</strong>中最强候选的
+最小差距——同一家族中分数接近的次高分不会导致该门槛失败）、<code>RequireLexicalOverlap</code>
+（要求查询词与工具名/描述有字面重合）、<code>HighConfidenceFloor</code>（高于该分数跳过 gap/词面
+门槛；默认 0.85 仅在最高分已归一化（<code>&lt;= 1.0</code>）时生效——关键字路径的分数是包含命名空间
+加分的整数，需要显式设置该门槛）以及 <code>TopFamilies</code>（两阶段按工具家族收窄，家族名取自
+<code>mcp__&lt;server&gt;__</code> / 前缀 / <code>.</code> 分隔约定）。关键字搜索传入整数相关性分数，语义搜索传入
+向量库相似度分数，请按路径分别选择 <code>MinScore</code>/<code>MinScoreGap</code>/<code>HighConfidenceFloor</code> 的取值。
+弃答按查询独立判定、<code>queries</code> 之间保持 OR 语义：每个查询的候选各自过门槛，任一查询接受的
+工具都会保留；某个查询未通过任一适用门槛时返回 0 个工具，而不是返回 top-K 的伪阳性。</p>
 <h5 id="embedding">语义（Embedding）搜索</h5>
 <p>默认情况下，<code>tool_search</code> 的 <code>queries</code> 路径使用内置的关键字匹配来打分。通过 <code>WithSemanticToolIndex(...)</code> 可以切换成基于 embedding 的语义搜索：每个延迟工具的名称、描述、参数 schema 会被写入向量库，关键字查询将改用向量相似度而不是字面重合度进行排序。按 <code>tool_names</code> 精确加载和按 namespace 列出的路径不受影响，仍走确定性索引。</p>
 <div class="language-go highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#__codelineno-54-1"> 1</a></span>
@@ -9707,7 +9719,7 @@ Agent 上分别配置：</p>
     <span class="md-icon" title="最后更新">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_datetime" title="2026年11月30日 07:46:42 UTC">2026-11-30 07:46:42</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-iso_datetime" title="2026年12月4日 05:08:27 UTC">2026-12-04 05:08:27</span>
   </span>
 
     
