@@ -265,21 +265,9 @@ func (p *Plugin) searchToolsByQueries(namespace string, queries []string, maxRes
 	groups := make(map[rank][]string)
 	var ranks []rank
 	total := 0
-	applyBias := namespace == "" && !p.isDefaultOnly()
-	var namespaceTerms []lexical.Term
-	namespaceScores := make(map[string]int)
+	namespaceBias := newNamespaceBias(namespace, queries, p)
 	addHit := func(name string, doc *lexical.Document, score int) {
-		if applyBias {
-			ns := p.namespaceByTool[name]
-			if ns != defaultNamespace {
-				bias, scored := namespaceScores[ns]
-				if !scored {
-					bias = p.scoreNamespace(ns, queries, &namespaceTerms)
-					namespaceScores[ns] = bias
-				}
-				score += bias
-			}
-		}
+		score += namespaceBias(name)
 		key := rank{score: score, parts: doc.NamePartCount()}
 		if len(groups[key]) == 0 {
 			ranks = append(ranks, key)
@@ -316,24 +304,10 @@ func (p *Plugin) searchToolsByQueries(namespace string, queries []string, maxRes
 		for _, c := range decided {
 			allowedSet[c.Name] = struct{}{}
 		}
-		filteredRanks := ranks[:0]
-		total = 0
-		for _, key := range ranks {
-			kept := groups[key][:0]
-			for _, name := range groups[key] {
-				if _, ok := allowedSet[name]; ok {
-					kept = append(kept, name)
-					total++
-				}
-			}
-			if len(kept) == 0 {
-				delete(groups, key)
-				continue
-			}
-			groups[key] = kept
-			filteredRanks = append(filteredRanks, key)
-		}
+		keptGroups, filteredRanks, keptTotal := filterGroupedNames(groups, ranks, allowedSet)
+		groups = keptGroups
 		ranks = filteredRanks
+		total = keptTotal
 		if len(ranks) == 0 {
 			return nil, nil
 		}
@@ -472,6 +446,31 @@ func (p *Plugin) visitKeywordHits(
 				addHit(name, &meta.document, best)
 			}
 		}
+	}
+}
+
+// namespaceBias returns a function computing the cross-namespace ranking bias
+// for one keyword hit. Cross-namespace searches add the toolbox's query-term
+// score to each of its tools, so a namespace whose description matches the
+// query ranks its tools above unrelated namespaces; scoped searches apply no
+// bias. Each namespace's bias is computed once per search and cached.
+func newNamespaceBias(namespace string, queries []string, p *Plugin) func(string) int {
+	if namespace != "" || p.isDefaultOnly() {
+		return func(string) int { return 0 }
+	}
+	var terms []lexical.Term
+	scores := make(map[string]int)
+	return func(toolName string) int {
+		ns := p.namespaceByTool[toolName]
+		if ns == defaultNamespace {
+			return 0
+		}
+		bias, scored := scores[ns]
+		if !scored {
+			bias = p.scoreNamespace(ns, queries, &terms)
+			scores[ns] = bias
+		}
+		return bias
 	}
 }
 

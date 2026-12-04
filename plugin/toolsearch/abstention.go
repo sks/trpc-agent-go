@@ -118,29 +118,8 @@ func (cfg AbstentionConfig) ApplyAbstention(candidates []ScoredCandidate, querie
 		return nil
 	}
 
-	highFloor := cfg.HighConfidenceFloor
-	if highFloor <= 0 && top.Score <= 1.0 {
-		highFloor = 0.85
-	}
-
-	if cfg.MinScoreGap > 0 && len(sorted) > 1 && (highFloor <= 0 || top.Score < highFloor) {
-		comparatorScore := sorted[1].Score
-		topFamily := extractor.ExtractFamily(top.Name)
-		// Compare against the strongest rival from a different family when multiple
-		// families exist so sibling tools in the same server don't artificially zero out the gap.
-		for i := 1; i < len(sorted); i++ {
-			if extractor.ExtractFamily(sorted[i].Name) != topFamily {
-				comparatorScore = sorted[i].Score
-				break
-			}
-		}
-		if (top.Score - comparatorScore) < cfg.MinScoreGap {
-			return nil
-		}
-	}
-
-	if cfg.RequireLexicalOverlap && (highFloor <= 0 || top.Score < highFloor) {
-		if !hasLexicalOverlap(top, queries) {
+	if cfg.belowHighConfidenceFloor(top.Score) {
+		if !cfg.passesGapAndLexicalGates(sorted, queries, extractor) {
 			return nil
 		}
 	}
@@ -158,6 +137,47 @@ func (cfg AbstentionConfig) ApplyAbstention(candidates []ScoredCandidate, querie
 		return nil
 	}
 	return out
+}
+
+// belowHighConfidenceFloor reports whether topScore sits below the
+// high-confidence floor, so the score-gap and lexical-overlap gates apply.
+// When HighConfidenceFloor is unset and scores look normalized (<= 1.0), the
+// floor defaults to 0.85; a non-positive configured floor disables bypass.
+func (cfg AbstentionConfig) belowHighConfidenceFloor(topScore float64) bool {
+	highFloor := cfg.HighConfidenceFloor
+	if highFloor <= 0 && topScore <= 1.0 {
+		highFloor = 0.85
+	}
+	return highFloor <= 0 || topScore < highFloor
+}
+
+// passesGapAndLexicalGates applies the MinScoreGap and RequireLexicalOverlap
+// gates to the already-sorted candidate list.
+func (cfg AbstentionConfig) passesGapAndLexicalGates(
+	sorted []ScoredCandidate,
+	queries []string,
+	extractor ToolFamilyExtractor,
+) bool {
+	if cfg.MinScoreGap > 0 && len(sorted) > 1 {
+		comparatorScore := sorted[1].Score
+		topFamily := extractor.ExtractFamily(sorted[0].Name)
+		// Compare against the strongest rival from a different family when
+		// multiple families exist, so sibling tools in the same server do not
+		// artificially zero out the gap.
+		for i := 1; i < len(sorted); i++ {
+			if extractor.ExtractFamily(sorted[i].Name) != topFamily {
+				comparatorScore = sorted[i].Score
+				break
+			}
+		}
+		if (sorted[0].Score - comparatorScore) < cfg.MinScoreGap {
+			return false
+		}
+	}
+	if cfg.RequireLexicalOverlap && !hasLexicalOverlap(sorted[0], queries) {
+		return false
+	}
+	return true
 }
 
 // ApplyAbstention evaluates Stage 2 retrieve-then-decide abstention using cfg.
