@@ -40,10 +40,10 @@ const (
 	// defaultMaxLinesPerRead caps unranged read_file calls (when num_lines is
 	// omitted) so large log or data files do not dump tens of thousands of tokens
 	// into the model context in a single call.
-	defaultMaxLinesPerRead = 300
+	defaultMaxLinesPerRead = 100
 	// defaultMaxMatchesPerFile caps search_content matches returned per file so
 	// broad patterns on large log files stay bounded.
-	defaultMaxMatchesPerFile = 100
+	defaultMaxMatchesPerFile = 40
 	// missingFileHintMaxEntries limits how many top-level entries are
 	// suggested when a requested file is missing.
 	missingFileHintMaxEntries = 6
@@ -211,6 +211,7 @@ type fileToolSet struct {
 	maxFileSize              int64
 	maxLinesPerRead          int
 	maxMatchesPerFile        int
+	engineV2                 bool
 	tools                    []tool.Tool
 	name                     string
 }
@@ -536,6 +537,9 @@ func (f *fileToolSet) matchFiles(
 ) ([]string, error) {
 	if pattern == "" {
 		return nil, errors.New("pattern cannot be empty")
+	}
+	if f != nil && f.engineV2 {
+		return f.matchFilesV2(targetPath, pattern, caseSensitive)
 	}
 	opts := []doublestar.GlobOption{}
 	if !caseSensitive {

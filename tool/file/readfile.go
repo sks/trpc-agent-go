@@ -209,6 +209,9 @@ func (f *fileToolSet) readFileFromDiskOrCache(
 	req *readFileRequest,
 	rsp *readFileResponse,
 ) error {
+	if f != nil && f.engineV2 {
+		return f.readFileFromDiskOrCacheV2(ctx, req, rsp)
+	}
 	filePath, err := f.resolveReadPath(req.FileName)
 	if err != nil {
 		rsp.Message = fmt.Sprintf("Error: %v", err)
@@ -360,7 +363,7 @@ func (f *fileToolSet) unrangedLineTruncationNote(
 		return ""
 	}
 	return fmt.Sprintf(
-		" (truncated to %d lines; pass start_line and num_lines to read further ranges, or use search_content to filter)",
+		" (truncated to %d lines; use search_content to filter large files by regex instead of paging with read_file, or pass start_line and num_lines for a specific range)",
 		f.maxLinesPerRead,
 	)
 }
