@@ -311,3 +311,15 @@ func TestDDDInterfaces_EmbeddingStoreFamilyAndAbstention(t *testing.T) {
 	assert.Equal(t, "github", families[0].Family)
 	assert.Len(t, families[0].Members, 2)
 }
+
+func TestEmbeddingCache_ZeroValueStructUsable(t *testing.T) {
+	// A zero-value cache (no constructor) must be usable: Store initializes
+	// its maps lazily instead of panicking on a nil map.
+	var cache EmbeddingCache
+	cache.Store("get_weather", ComputeToolContentHash(newTestTool("get_weather", "weather forecast")), []float64{1, 0, 0})
+	vec, ok := cache.Lookup(ComputeToolContentHash(newTestTool("get_weather", "weather forecast")))
+	require.True(t, ok, "zero-value cache must serve what Store wrote")
+	require.Equal(t, []float64{1, 0, 0}, vec)
+	assert.True(t, cache.IsUnchanged("get_weather", ComputeToolContentHash(newTestTool("get_weather", "weather forecast"))))
+	assert.Equal(t, 1, cache.Len())
+}

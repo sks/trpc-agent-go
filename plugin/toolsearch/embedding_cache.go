@@ -145,6 +145,14 @@ func (c *EmbeddingCache) Store(toolName, contentHash string, vec []float64) {
 	copy(cp, vec)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A zero-value cache (var cache EmbeddingCache) has nil maps; make the
+	// zero value usable by initializing them under the lock on first Store.
+	if c.byHash == nil {
+		c.byHash = make(map[string][]float64)
+	}
+	if c.hashByTool == nil {
+		c.hashByTool = make(map[string]string)
+	}
 	c.byHash[contentHash] = cp
 	if toolName != "" {
 		c.hashByTool[toolName] = contentHash

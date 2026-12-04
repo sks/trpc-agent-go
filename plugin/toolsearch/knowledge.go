@@ -146,9 +146,12 @@ func WithVectorStore(s vectorstore.VectorStore) SemanticToolIndexOption {
 }
 
 // WithEmbeddingCache sets a shared content-hash EmbeddingCache on the
-// SemanticToolIndex so repeated indexing or startup skips re-embedding tools
-// whose SHA-256 content hash over name + "\x00" + description + "\x00" + schema_json
-// is unchanged. By default a new EmbeddingCache is created automatically.
+// SemanticToolIndex so repeated indexing or fresh indexes within the same
+// process skip re-embedding tools whose SHA-256 content hash over
+// name + "\x00" + description + "\x00" + schema_json is unchanged. The
+// in-memory cache lives for the process lifetime only; use WithEmbeddingStore
+// with a durable implementation to survive restarts. By default a new
+// EmbeddingCache is created automatically.
 func WithEmbeddingCache(c *EmbeddingCache) SemanticToolIndexOption {
 	return func(k *SemanticToolIndex) {
 		if c != nil {
@@ -159,6 +162,10 @@ func WithEmbeddingCache(c *EmbeddingCache) SemanticToolIndexOption {
 }
 
 // WithEmbeddingStore sets a custom EmbeddingStore port on the SemanticToolIndex.
+// Entries are keyed by tool content only, not by embedder: indexes sharing a
+// store must use the same embedding model and configuration, because a
+// vector produced by one embedder is not comparable by another and the cache
+// cannot detect the mismatch. Use a separate store per embedder.
 func WithEmbeddingStore(s EmbeddingStore) SemanticToolIndexOption {
 	return func(k *SemanticToolIndex) {
 		if s != nil {
