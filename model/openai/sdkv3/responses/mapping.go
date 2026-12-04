@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
@@ -126,20 +126,20 @@ func (m *Model) buildRequestParams(
 	}
 	params := responses.ResponseNewParams{
 		Model:   shared.ResponsesModel(m.name),
-		Store:   openai.Bool(m.store),
+		Store:   param.NewOpt(m.store),
 		Include: include,
 		Input: responses.ResponseNewParamsInputUnion{
 			OfInputItemList: items,
 		},
 	}
 	if request.MaxTokens != nil {
-		params.MaxOutputTokens = openai.Int(int64(*request.MaxTokens))
+		params.MaxOutputTokens = param.NewOpt(int64(*request.MaxTokens))
 	}
 	if request.Temperature != nil {
-		params.Temperature = openai.Float(*request.Temperature)
+		params.Temperature = param.NewOpt(*request.Temperature)
 	}
 	if request.TopP != nil {
-		params.TopP = openai.Float(*request.TopP)
+		params.TopP = param.NewOpt(*request.TopP)
 	}
 	if request.ReasoningEffort != nil && strings.TrimSpace(*request.ReasoningEffort) != "" {
 		params.Reasoning.Effort = officialReasoningEfforts[*request.ReasoningEffort]
@@ -277,7 +277,7 @@ func applyToolChoice(params *responses.ResponseNewParams, fields map[string]any)
 			return fmt.Errorf("openai/responses: tool_choice cannot be empty")
 		}
 		params.ToolChoice = responses.ResponseNewParamsToolChoiceUnion{
-			OfToolChoiceMode: openai.Opt(mode),
+			OfToolChoiceMode: param.NewOpt(mode),
 		}
 	case map[string]any:
 		typ, _ := value["type"].(string)
@@ -326,7 +326,7 @@ func (m *Model) convertMessages(messages []model.Message) (responses.ResponseInp
 			}
 			item := responses.ResponseInputItemUnionParam{
 				OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
-					CallID: openai.String(callID),
+					CallID: param.NewOpt(callID),
 					Output: output,
 				},
 			}
@@ -627,7 +627,7 @@ func convertImagePart(image *model.Image) (responses.ResponseInputContentUnionPa
 		detail = responses.ResponseInputImageDetailOriginal
 	}
 	p := responses.ResponseInputContentParamOfInputImage(detail)
-	p.OfInputImage.ImageURL = openai.String(url)
+	p.OfInputImage.ImageURL = param.NewOpt(url)
 	return p, nil
 }
 
@@ -637,20 +637,20 @@ func convertFilePart(file *model.File) (responses.ResponseInputContentUnionParam
 	}
 	p := responses.ResponseInputFileParam{}
 	if strings.TrimSpace(file.FileID) != "" {
-		p.FileID = openai.String(file.FileID)
+		p.FileID = param.NewOpt(file.FileID)
 	}
 	if strings.TrimSpace(file.URL) != "" {
-		p.FileURL = openai.String(file.URL)
+		p.FileURL = param.NewOpt(file.URL)
 	}
 	if strings.TrimSpace(file.Name) != "" {
-		p.Filename = openai.String(file.Name)
+		p.Filename = param.NewOpt(file.Name)
 	}
 	if len(file.Data) > 0 {
 		mime := strings.TrimSpace(file.MimeType)
 		if mime == "" {
 			mime = "application/octet-stream"
 		}
-		p.FileData = openai.String("data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(file.Data))
+		p.FileData = param.NewOpt("data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(file.Data))
 	}
 	if strings.TrimSpace(file.FileID) == "" && strings.TrimSpace(file.URL) == "" && len(file.Data) == 0 {
 		return responses.ResponseInputContentUnionParam{}, fmt.Errorf("openai/responses: file content part has no file_id, url, or data")
@@ -695,7 +695,7 @@ func convertToolOutput(msg model.Message) (responses.ResponseInputItemFunctionCa
 		if err != nil {
 			return output, err
 		}
-		output.OfString = openai.String(text)
+		output.OfString = param.NewOpt(text)
 		return output, nil
 	}
 
@@ -777,10 +777,10 @@ func functionToolParam(decl *tool.Declaration) (responses.FunctionToolParam, err
 	fn := responses.FunctionToolParam{
 		Name:       decl.Name,
 		Parameters: parameters,
-		Strict:     openai.Bool(false),
+		Strict:     param.NewOpt(false),
 	}
 	if decl.Description != "" {
-		fn.Description = openai.String(decl.Description)
+		fn.Description = param.NewOpt(decl.Description)
 	}
 	return fn, nil
 }
@@ -817,10 +817,10 @@ func convertStructuredOutput(out *model.StructuredOutput) (responses.ResponseFor
 	format := &responses.ResponseFormatTextJSONSchemaConfigParam{
 		Name:   js.Name,
 		Schema: js.Schema,
-		Strict: openai.Bool(js.Strict),
+		Strict: param.NewOpt(js.Strict),
 	}
 	if js.Description != "" {
-		format.Description = openai.String(js.Description)
+		format.Description = param.NewOpt(js.Description)
 	}
 	if format.Name == "" {
 		format.Name = "structured_output"

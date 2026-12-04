@@ -1061,7 +1061,7 @@ func TestStreamingToolSearchProjection(t *testing.T) {
 				`{"type":"response.completed","response":{"id":"r","status":"completed","output":`+compact.String()+`}}`)
 		}))
 		defer srv.Close()
-		m.client = New("gpt-5", WithAPIKey("test"), WithBaseURL(srv.URL), WithOpenAIOptions(option.WithMaxRetries(0))).client
+		m.service = New("gpt-5", WithAPIKey("test"), WithBaseURL(srv.URL), WithOpenAIOptions(option.WithMaxRetries(0))).service
 		ch, err := m.GenerateContent(context.Background(), &model.Request{
 			Messages:         []model.Message{model.NewUserMessage("hi")},
 			Tools:            tools,
