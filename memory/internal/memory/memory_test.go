@@ -11,7 +11,6 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -121,7 +120,7 @@ func TestBuildSearchTokens(t *testing.T) {
 		{"english with numbers", "test123 abc456", []string{"test123", "abc456"}},
 		{"mixed case", "Hello World", []string{"hello", "world"}},
 		{"chinese single character", "中", []string{"中"}},
-		{"chinese words", "中文测试", []string{"中文", "测试"}},
+		{"chinese words", "中文测试", []string{"中文", "文测", "测试"}},
 		{"chinese with punctuation", "中文，测试！", []string{"中文", "测试"}},
 		{"chinese with spaces", "中文 测试", []string{"中文", "测试"}},
 		{"mixed chinese and english", "hello中文world", []string{"中文", "hello", "world"}},
@@ -1827,36 +1826,10 @@ func TestShouldIncludeAutoMemoryTool(t *testing.T) {
 	}
 }
 
-func TestGetSegmenter_ErrorPath(t *testing.T) {
-	// Reset segmenter state and restore after test.
-	resetSegmenter()
-	defer resetSegmenter()
-
-	// Simulate a failed LoadDict by marking Once as done
-	// with an error.
-	segOnce.Do(func() {
-		segErr = errors.New("mock dict load failure")
-	})
-
-	s, err := getSegmenter()
-	assert.Nil(t, s)
-	assert.Error(t, err)
-	assert.Contains(t,
-		err.Error(), "load segmenter dict failed")
-}
-
-func TestBuildSearchTokens_SegmenterError(t *testing.T) {
-	// Reset segmenter state and restore after test.
-	resetSegmenter()
-	defer resetSegmenter()
-
-	// Simulate segmenter error.
-	segOnce.Do(func() {
-		segErr = errors.New("mock error")
-	})
-
+func TestBuildSearchTokens_CJKBigramSegmentation(t *testing.T) {
 	result := BuildSearchTokens("中文测试")
-	assert.Equal(t, []string{"中文测试"}, result)
+	assert.Contains(t, result, "中文")
+	assert.Contains(t, result, "测试")
 }
 
 func TestBuildSearchTokens_CJKAllStopwords(t *testing.T) {
