@@ -1058,24 +1058,9 @@ MCP ToolSet 将 `{"type":["null","integer"]}` 这类 JSON Schema 类型数组映
 可选与可空彼此独立：`required` 决定属性是否必须出现，`null` 分支允许属性值为
 JSON `null`。工具参数按原始类型透传，不做类型强制转换，由 MCP 服务端负责校验。
 
-Schema 转换会先对解码后的 schema 执行 `tool.NormalizeSchema`，再解码成
-`tool.Schema`，因此 `tool.Schema` 能承载的关键字在任意嵌套层级都会保留：根级和
-嵌套的 `default`、`enum`、`items`、`additionalProperties`、`$defs` 以及远端显式
-`anyOf` 都会被导入。各种改写都尽量保持约束的近似语义：`oneOf` 分支变成
-`anyOf` 分支（两者仅在“最多匹配一个分支”上有差别，`tool.Schema` 无法表达），
-`const` 变成单值 enum，tuple 形式的 `items` 和 `prefixItems` 折叠为一个
-`items` 选择（`items: true` 表示尾部不受限制，前缀约束不会套用到尾部），
-`allOf` 成员合并（properties 按名合并，冲突名变成一个 `anyOf`
-分支，`required` 取并集，enum 取交集，成员的注解在节点自身没有时补位）。
-JSON 形状错误的关键字会被丢弃，不会导致整个 schema 转换失败；布尔 `true`
-schema 变成空 schema（`anyOf`/`oneOf` 列表中的 `true` 分支也保留为空
-schema，其表示的备选不会丢失）。MCP 服务端仍然负责每次调用的校验，因此
-被放宽的约束最终表现为模型可修复的普通工具错误，而不是工具被丢弃。
-`tool.Schema` 暂无对应字段的关键字（例如有类型 `items`/`properties` 节点
-上的数值边界）会被 `NormalizeSchema` 保留，但要在 `tool.Schema` 增加相应
-字段后才会真正发给模型；`additionalProperties` 是例外——写在其通用 map
-中的 schema 对象会原样通过序列化。数值会保留精确的 JSON token，2^53 以上
-的整数值（例如 `const`/`enum`）不会被舍入。
+Schema 转换仅支持 JSON Schema 的部分能力，不导入远端显式 `anyOf` 关键字，以及
+根级的 `default`、`enum`、`items` 和 `additionalProperties`。所选模型适配器和
+端点需要支持转换后的 Schema。
 
 ### MCP Annotations 与权限 Metadata
 
@@ -2254,6 +2239,19 @@ ts := toolsearch.New(presetTools,
 | `WithSemanticToolIndex(idx)` | 用 embedding 语义搜索为 `queries` 分支打分。 |
 | `WithEmbeddingFailOpen()` | Embedding 失败时回退到内置关键字匹配（仅当 `WithSemanticToolIndex` 开启时生效）。 |
 | `WithName(name)` | 覆盖插件默认名 `tool_search`（同一 Runner 内需唯一）。 |
+
+检索后判定（abstention）选项：`WithAbstentionConfig(AbstentionConfig{...})` 在插件级开启，
+`WithAbstentionDecider(decider)` 可注入自定义判定器；语义索引级还可通过
+`WithSemanticAbstentionConfig` / `WithSemanticAbstentionDecider` 配置。配置包含
+`MinScore`（最高分候选的最低分数）、`MinScoreGap`（最高分与**其他工具家族**中最强候选的
+最小差距——同一家族中分数接近的次高分不会导致该门槛失败）、`RequireLexicalOverlap`
+（要求查询词与工具名/描述有字面重合）、`HighConfidenceFloor`（高于该分数跳过 gap/词面
+门槛；默认 0.85 仅在最高分已归一化（`<= 1.0`）时生效——关键字路径的分数是包含命名空间
+加分的整数，需要显式设置该门槛）以及 `TopFamilies`（两阶段按工具家族收窄，家族名取自
+`mcp__<server>__` / 前缀 / `.` 分隔约定）。关键字搜索传入整数相关性分数，语义搜索传入
+向量库相似度分数，请按路径分别选择 `MinScore`/`MinScoreGap`/`HighConfidenceFloor` 的取值。
+弃答按查询独立判定、`queries` 之间保持 OR 语义：每个查询的候选各自过门槛，任一查询接受的
+工具都会保留；某个查询未通过任一适用门槛时返回 0 个工具，而不是返回 top-K 的伪阳性。
 
 ##### 语义（Embedding）搜索
 

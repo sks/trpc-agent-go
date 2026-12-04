@@ -1123,27 +1123,10 @@ must be present, while a `null` branch permits a JSON `null` value. Tool
 arguments are forwarded without type coercion, and the MCP server is
 responsible for validating them.
 
-Schema conversion runs `tool.NormalizeSchema` over the decoded schema before
-the final decode into `tool.Schema`, so every keyword `tool.Schema` can hold
-survives at every nesting level: root and nested `default`, `enum`, `items`,
-`additionalProperties`, `$defs`, and explicit remote `anyOf` are all
-imported. Rewrites keep the constraint as close as possible: `oneOf` branches
-become `anyOf` branches (the difference — at most one match — cannot be
-expressed), `const` becomes a one-value enum, tuple `items` and `prefixItems`
-collapse into a single `items` choice, and `allOf` members merge (properties
-union by name, a conflicting name becomes an `anyOf` choice, `required` lists
-union, enums intersect, a member's annotation fills in when the node has none).
-A keyword with the wrong JSON shape is dropped without failing the rest of
-the schema, and a boolean `true` schema becomes the empty schema (a `true`
-branch in an `anyOf`/`oneOf` list stays as the empty schema so the alternative
-it offers is not lost). The MCP server still validates every call, so a widened
-constraint becomes a normal tool error the model can fix instead of a dropped
-tool. Keywords `tool.Schema` has no field for, such as numeric bounds on typed
-`items`/`properties` nodes, are preserved by `NormalizeSchema` but only reach
-the model once `tool.Schema` grows the corresponding fields; the generic
-`additionalProperties` map is the exception — a schema object written there
-round-trips through serialization as-is. Numbers keep their exact JSON token,
-so integer values above 2^53 (for example in `const`/`enum`) are not rounded.
+Schema conversion supports a subset of JSON Schema. Explicit remote `anyOf`
+keywords and root-level `default`, `enum`, `items`, and `additionalProperties`
+are not imported. The selected model adapter and endpoint must support the
+emitted schema.
 
 ### MCP Annotations and Permission Metadata
 
@@ -2500,6 +2483,22 @@ ts := toolsearch.New(presetTools,
 | `WithSemanticToolIndex(idx)` | Rank the `queries` path with embedding-based semantic search. |
 | `WithEmbeddingFailOpen()` | On embedding failure, fall back to keyword matching (only effective when `WithSemanticToolIndex` is set). |
 | `WithName(name)` | Override the default plugin name `tool_search` (must be unique within a Runner). |
+
+Retrieve-then-decide abstention options: `WithAbstentionConfig(AbstentionConfig{...})` enables
+abstention at the plugin level, and `WithAbstentionDecider(decider)` injects a custom decider;
+the semantic index also accepts `WithSemanticAbstentionConfig` / `WithSemanticAbstentionDecider`.
+The config covers `MinScore` (minimum score for the top candidate), `MinScoreGap` (minimum lead
+over the strongest candidate from a *different* tool family — a close runner-up in the same
+family does not fail this gate), `RequireLexicalOverlap` (require literal query overlap with the
+tool name/description), `HighConfidenceFloor` (scores above this floor bypass the gap and lexical
+gates; the 0.85 default applies only when the top score is normalized, i.e. `<= 1.0` — keyword
+scores are integers including namespace bias, so set the floor explicitly on that path), and
+`TopFamilies` (two-stage family narrowing; families follow `mcp__<server>__`, prefix, or `.`
+separators). Keyword search passes integer relevance scores; semantic search passes vector-store
+similarity scores, so choose `MinScore`/`MinScoreGap`/`HighConfidenceFloor` values for each path
+accordingly. Abstention is per query with OR semantics across `queries`: each query's ranked
+candidates are gated independently, a tool accepted by any query is kept, and a query that fails
+any applicable gate returns no tools instead of top-K false positives.
 
 ##### Semantic (Embedding) Search
 

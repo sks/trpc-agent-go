@@ -472,8 +472,11 @@ func (p *Plugin) searchToolsByEmbedding(
 
 	// Fetch the full candidate pool per query (limit=len) so the merge, not a
 	// per-query cap, decides the final cut.
+	decider := p.effectiveAbstentionDecider()
 	bestRank := make(map[string]int, len(candidateIDs))
 	bestScore := make(map[string]float64, len(candidateIDs))
+	acceptedScore := make(map[string]float64, len(candidateIDs))
+	anyAccepted := false
 	for _, q := range req.queries {
 		if q = strings.TrimSpace(q); q == "" {
 			continue
@@ -481,6 +484,21 @@ func (p *Plugin) searchToolsByEmbedding(
 		scored, serr := p.semanticIndex.searchScored(ctx, q, candidateIDs, len(candidateIDs), usage)
 		if serr != nil {
 			return nil, nil, "", fmt.Errorf("tool search: semantic search: %w", serr)
+		}
+		// Queries keep OR semantics: the decider gates each query's ranked
+		// candidates independently, and a tool accepted by any query is kept.
+		// Gating the merged best scores once would reject tools that each
+		// query matches clearly in a different family (merged scores close
+		// together) and abstain the whole request.
+		kept := scored
+		if decider != nil {
+			kept = decider.ApplyAbstention(p.scoredForQuery(scored, candidateTools), []string{q})
+		}
+		for _, s := range kept {
+			if cur, ok := acceptedScore[s.Name]; !ok || s.Score > cur {
+				acceptedScore[s.Name] = s.Score
+				anyAccepted = true
+			}
 		}
 		for rank, s := range scored {
 			if cur, ok := bestRank[s.Name]; !ok || rank < cur {
@@ -495,28 +513,20 @@ func (p *Plugin) searchToolsByEmbedding(
 		return nil, nil, "", nil
 	}
 
-	abstentionDecider := p.effectiveAbstentionDecider()
-	if abstentionDecider != nil {
-		candidates := make([]ScoredCandidate, 0, len(bestScore))
-		for name, score := range bestScore {
-			desc := ""
-			if ct, ok := candidateTools[name]; ok && ct.tool != nil && ct.tool.Declaration() != nil {
-				desc = ct.tool.Declaration().Description
-			}
-			candidates = append(candidates, ScoredCandidate{
-				Name:        name,
-				Score:       score,
-				Description: desc,
-			})
-		}
-		decided := abstentionDecider.ApplyAbstention(candidates, req.queries)
-		if len(decided) == 0 {
+	if decider != nil {
+		if !anyAccepted {
 			return nil, nil, "", nil
 		}
-		ranked := make([]string, 0, len(decided))
-		for _, c := range decided {
-			ranked = append(ranked, c.Name)
+		ranked := make([]string, 0, len(acceptedScore))
+		for name := range acceptedScore {
+			ranked = append(ranked, name)
 		}
+		sort.Slice(ranked, func(i, j int) bool {
+			if bestScore[ranked[i]] != bestScore[ranked[j]] {
+				return bestScore[ranked[i]] > bestScore[ranked[j]]
+			}
+			return ranked[i] < ranked[j]
+		})
 		selected, overflow = splitByCap(ranked, req.maxResults)
 		return selected, overflow, "", nil
 	}
@@ -546,6 +556,22 @@ func (p *Plugin) effectiveAbstentionDecider() AbstentionDecider {
 		return p.semanticIndex.abstention
 	}
 	return nil
+}
+
+// scoredForQuery attaches tool descriptions to one query's scored candidates
+// so lexical-overlap abstention gates can inspect them.
+func (p *Plugin) scoredForQuery(
+	scored []ScoredCandidate,
+	candidateTools map[string]candidateTool,
+) []ScoredCandidate {
+	out := make([]ScoredCandidate, 0, len(scored))
+	for _, s := range scored {
+		if ct, ok := candidateTools[s.Name]; ok && ct.tool != nil && ct.tool.Declaration() != nil {
+			s.Description = ct.tool.Declaration().Description
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // embeddingCandidates resolves candidate tools for an embedding search under
