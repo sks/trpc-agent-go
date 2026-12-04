@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/stretchr/testify/require"
@@ -27,7 +26,7 @@ import (
 
 func TestCreateEventFromParamsPreservesNativeInput(t *testing.T) {
 	params := responses.ResponseNewParams{
-		Model: "gpt-5", Store: openai.Bool(false),
+		Model: "gpt-5", Store: param.NewOpt(false),
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: responses.ResponseInputParam{
 			responses.ResponseInputItemParamOfMessage("hi", responses.EasyInputMessageRoleUser),
 		}},
@@ -43,7 +42,7 @@ func TestCreateEventFromParamsPreservesNativeInput(t *testing.T) {
 	require.Contains(t, string(raw), `"role":"user"`)
 	require.NotContains(t, string(raw), `"input":null`)
 
-	params.Input = responses.ResponseNewParamsInputUnion{OfString: openai.String("hello")}
+	params.Input = responses.ResponseNewParamsInputUnion{OfString: param.NewOpt("hello")}
 	event, err = createEventFromParams(params)
 	require.NoError(t, err)
 	require.False(t, param.IsOmitted(event.Input.OfString))

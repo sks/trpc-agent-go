@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	imodelrequest "trpc.group/trpc-go/trpc-agent-go/internal/modelrequest"
 	"trpc.group/trpc-go/trpc-agent-go/internal/providerdata"
@@ -134,22 +134,18 @@ func projectionToolPlanWithHistory(request *model.Request, history toolSearchHis
 		exposedFlat:   make(map[string]bool),
 		keyFromSearch: make(map[string]bool),
 	}
-	keys := make([]string, 0, len(request.Tools))
-	for key := range request.Tools {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
+	for _, key := range sortedToolKeys(request.Tools) {
 		t := request.Tools[key]
-		if t == nil || t.Declaration() == nil {
+		decl := toolDeclaration(t)
+		if decl == nil {
 			continue
 		}
 		plan.keyFromSearch[key] = false
 		if namespace, name, _, ok := itool.ToolSetMember(t); ok {
 			plan.functions[wireFunction{namespace: namespace, name: name}] = key
 		} else {
-			plan.flat[t.Declaration().Name] = key
-			plan.exposedFlat[t.Declaration().Name] = true
+			plan.flat[decl.Name] = key
+			plan.exposedFlat[decl.Name] = true
 		}
 	}
 	plan.searchOrigins = history.origins
@@ -340,18 +336,15 @@ type toolEntry struct {
 // ToolSets that have deferred members. Like convertTools, it skips nil tools
 // and tools without a declaration.
 func toolEntries(ctx context.Context, tools map[string]tool.Tool) ([]toolEntry, map[string]bool) {
-	keys := make([]string, 0, len(tools))
-	for key, t := range tools {
-		if t != nil && t.Declaration() != nil {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	entries := make([]toolEntry, 0, len(keys))
+	entries := make([]toolEntry, 0, len(tools))
 	namespaced := make(map[string]bool)
-	for _, key := range keys {
+	for _, key := range sortedToolKeys(tools) {
 		t := tools[key]
-		e := toolEntry{key: key, tool: t, decl: t.Declaration(), deferred: tool.ShouldDefer(ctx, t)}
+		decl := toolDeclaration(t)
+		if decl == nil {
+			continue
+		}
+		e := toolEntry{key: key, tool: t, decl: decl, deferred: tool.ShouldDefer(ctx, t)}
 		e.namespace, e.name, e.description, e.member = itool.ToolSetMember(t)
 		if e.member && e.deferred {
 			namespaced[e.namespace] = true
@@ -359,6 +352,25 @@ func toolEntries(ctx context.Context, tools map[string]tool.Tool) ([]toolEntry, 
 		entries = append(entries, e)
 	}
 	return entries, namespaced
+}
+
+func sortedToolKeys(tools map[string]tool.Tool) []string {
+	keys := make([]string, 0, len(tools))
+	for key := range tools {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// isNilTool also checks framework wrappers for a missing underlying tool.
+func isNilTool(t tool.Tool) bool {
+	return isNilToolValue(t) || isNilToolValue(itool.ResolveSemantic(t))
+}
+
+func isNilToolValue(t tool.Tool) bool {
+	value := reflect.ValueOf(t)
+	return !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil())
 }
 
 type namespaceGroup struct {
@@ -405,7 +417,7 @@ func (p *toolPlanner) addTopLevel(e toolEntry) error {
 	}
 	p.plan.exposedFlat[fn.Name] = true
 	if e.deferred {
-		fn.DeferLoading = openai.Bool(true)
+		fn.DeferLoading = param.NewOpt(true)
 	}
 	p.topLevel[fn.Name] = struct{}{}
 	p.plan.params = append(p.plan.params, responses.ToolUnionParam{OfFunction: &fn})
@@ -488,7 +500,7 @@ func (m *Model) toolSearchParam() responses.ToolUnionParam {
 	if m.toolSearch.mode == toolSearchClient {
 		return responses.ToolUnionParam{OfToolSearch: &responses.ToolSearchToolParam{
 			Execution:   responses.ToolSearchToolExecutionClient,
-			Description: openai.String(clientToolSearchDescription),
+			Description: param.NewOpt(clientToolSearchDescription),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -513,13 +525,13 @@ func namespaceFunctionParam(name string, decl *tool.Declaration, deferred bool) 
 	fn := responses.NamespaceToolToolFunctionParam{
 		Name:       name,
 		Parameters: parameters,
-		Strict:     openai.Bool(false),
+		Strict:     param.NewOpt(false),
 	}
 	if decl.Description != "" {
-		fn.Description = openai.String(decl.Description)
+		fn.Description = param.NewOpt(decl.Description)
 	}
 	if deferred {
-		fn.DeferLoading = openai.Bool(true)
+		fn.DeferLoading = param.NewOpt(true)
 	}
 	return fn, nil
 }
@@ -638,10 +650,13 @@ func resolveActionBindings(request *model.Request, message model.Message) ([]pro
 			// member that projects to its own registered execution name.
 			memberCall := false
 			for key, candidate := range request.Tools {
-				namespace, member, _, isMember := itool.ToolSetMember(candidate)
 				// In Original mode the bare execution name also matches the
 				// standalone search result, so it cannot identify the member.
-				if key == item.Name || !isMember || namespace != fn.namespace || member != fn.name {
+				if key == item.Name || isNilTool(candidate) {
+					continue
+				}
+				namespace, member, _, isMember := itool.ToolSetMember(candidate)
+				if !isMember || namespace != fn.namespace || member != fn.name {
 					continue
 				}
 				for _, call := range message.ToolCalls {
@@ -894,8 +909,7 @@ func (m *Model) toolSearchOutputMessage(
 	selectedKeys := make(map[string]wireFunction)
 	actions := providerdata.ActionToolsFromContext(ctx)
 	for _, entry := range entries {
-		value := reflect.ValueOf(entry.Tool)
-		if !value.IsValid() || (value.Kind() == reflect.Pointer && value.IsNil()) {
+		if isNilTool(entry.Tool) {
 			return model.Message{}, errors.New("search returned a nil tool")
 		}
 		decl := entry.Tool.Declaration()

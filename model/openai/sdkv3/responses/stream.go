@@ -53,8 +53,12 @@ func (m *Model) handleStreaming(
 	emit func(*model.Response) bool,
 ) {
 	var raw *http.Response
-	streamOpts := append(append([]option.RequestOption{}, opts...), option.WithJSONSet("stream", true))
-	if err := m.client.Execute(ctx, http.MethodPost, "responses", params, &raw, streamOpts...); err != nil {
+	streamOpts := append(
+		append([]option.RequestOption{}, opts...),
+		option.WithJSONSet("stream", true),
+		option.WithResponseBodyInto(&raw),
+	)
+	if _, err := m.service.New(ctx, params, streamOpts...); err != nil {
 		if ctx.Err() == nil {
 			emit(apiErrorResponse(err))
 		}

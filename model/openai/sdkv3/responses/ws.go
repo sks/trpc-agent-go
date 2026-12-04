@@ -104,7 +104,7 @@ func (m *Model) handleWebSocketStreaming(
 	opts []option.RequestOption,
 	emit func(*model.Response) bool,
 ) {
-	conn, err := m.client.Responses.Connect(ctx, responses.ResponseConnectionOptions{}, opts...)
+	conn, err := m.service.Connect(ctx, responses.ResponseConnectionOptions{}, opts...)
 	if err != nil {
 		if ctx.Err() == nil {
 			// No command was sent, so HTTP streaming is safe to retry.

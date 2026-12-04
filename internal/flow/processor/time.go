@@ -56,6 +56,8 @@ type TimeRequestProcessor struct {
 	// CurrentTimeToolAvailable controls whether the system prompt should guide
 	// the model to call CurrentTimeToolName for exact time.
 	CurrentTimeToolAvailable bool
+
+	nowFn func() time.Time
 }
 
 // TimeOption is a function that can be used to configure the time request processor.
@@ -204,13 +206,22 @@ func (p *TimeRequestProcessor) getCurrentTime() string {
 		loc = time.Local
 	}
 
-	now := time.Now().In(loc)
+	now := p.now().In(loc)
 	format := p.TimeFormat
 	if format == "" {
 		format = defaultCurrentDateFormat
 	}
 
 	return now.Format(format)
+}
+
+// now returns the wall-clock instant, through the deterministic seam tests
+// use to pin time. nil receivers and zero values use time.Now.
+func (p *TimeRequestProcessor) now() time.Time {
+	if p != nil && p.nowFn != nil {
+		return p.nowFn()
+	}
+	return time.Now()
 }
 
 func (p *TimeRequestProcessor) formatTimePrompt(currentTime string) string {
@@ -282,11 +293,14 @@ func (p *TimeRequestProcessor) addTimeToUserMessage(req *model.Request, timeCont
 
 // containsTimeInfo checks if the given content already contains the time information.
 func containsTimeInfo(content, timeInfo string) bool {
+	// The label check first keeps dedup working for already-decorated content
+	// (including the fork's user-placement format), and the value comparison
+	// keeps the date label intact so an unrelated date elsewhere in the
+	// content is not mistaken for injected clock context.
 	if strings.Contains(content, "The current time is: ") ||
 		strings.Contains(content, "The current date is: ") {
 		return true
 	}
 	timePart := strings.TrimPrefix(timeInfo, "The current time is: ")
-	timePart = strings.TrimPrefix(timePart, "The current date is: ")
 	return strings.Contains(content, timePart)
 }
