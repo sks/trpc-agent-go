@@ -21,7 +21,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -216,7 +215,7 @@ func (s *interactiveSession) Kill(grace time.Duration) error {
 	}
 
 	if runtime.GOOS != "windows" {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = terminateProcessGroup(cmd)
 	}
 
 	select {
@@ -229,7 +228,7 @@ func (s *interactiveSession) Kill(grace time.Duration) error {
 		if cancel != nil {
 			cancel()
 		}
-		err := cmd.Process.Kill()
+		err := killProcessGroup(cmd)
 		if err != nil && errors.Is(err, os.ErrProcessDone) {
 			return nil
 		}
@@ -401,6 +400,7 @@ func (r *Runtime) StartProgram(
 			cancel()
 			return nil, errInteractiveTTYWindows
 		}
+		clearProcessGroupForPTY(cmd)
 		master, closeIO, err := startPTY(cmd)
 		if err != nil {
 			cancel()
@@ -555,6 +555,8 @@ func newLocalProgramCommand(
 	cmd := exec.CommandContext(ctx, spec.Cmd, spec.Args...) //nolint:gosec
 	cmd.Dir = cwd
 	cmd.Env = env
+	// Timeouts and Kill must reach the program's children too.
+	setProcessGroup(cmd)
 	if !isBareLocalCommand(spec.Cmd) {
 		return cmd
 	}

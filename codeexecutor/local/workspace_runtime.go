@@ -377,6 +377,9 @@ func (r *Runtime) RunProgram(
 		return codeexecutor.RunResult{}, err
 	}
 	cmd := newLocalProgramCommand(tctx, cwd, spec, env)
+	// Stop waiting for pipes held by background children shortly after the
+	// program exits or is killed.
+	cmd.WaitDelay = defaultPipeDrainDelay
 
 	if spec.Stdin != "" {
 		cmd.Stdin = strings.NewReader(spec.Stdin)
@@ -395,6 +398,10 @@ func (r *Runtime) RunProgram(
 		var ee *exec.ExitError
 		if errors.As(runErr, &ee) {
 			exitCode = ee.ExitCode()
+		} else if errors.Is(runErr, exec.ErrWaitDelay) &&
+			cmd.ProcessState != nil {
+			// The program exited; only background children held the pipes.
+			exitCode = cmd.ProcessState.ExitCode()
 		} else if errors.Is(runErr, context.DeadlineExceeded) {
 			// Keep exitCode as 0 when killed by timeout.
 		} else {
