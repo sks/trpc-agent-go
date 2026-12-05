@@ -15,6 +15,9 @@ type Option func(*options)
 type options struct {
 	warning           string
 	excludedToolNames map[string]struct{}
+	alternationCycles int
+	repeatThreshold   int
+	repeatWindow      int
 }
 
 func newOptions(opts ...Option) *options {
@@ -52,5 +55,29 @@ func WithExcludedToolNames(names ...string) Option {
 				o.excludedToolNames[name] = struct{}{}
 			}
 		}
+	}
+}
+
+// WithAlternationDetection also warns when the trailing tool rounds alternate
+// between two different rounds (A, B, A, B, ...) for the given number of full
+// cycles, such as an edit and its revert. Rounds compare by tool names,
+// canonical arguments and results, as for identical rounds. cycles below 2
+// disables the check (the default).
+func WithAlternationDetection(cycles int) Option {
+	return func(o *options) {
+		o.alternationCycles = cycles
+	}
+}
+
+// WithRepeatedCallDetection also warns when the latest round repeats a single
+// tool call (same name, canonical arguments and result) that already appeared
+// at least threshold-1 times within the trailing window rounds, even when
+// other calls happened in between, such as the same failing build retried
+// after unrelated edits. threshold below 2 or a window smaller than threshold
+// disables the check (the default).
+func WithRepeatedCallDetection(threshold, window int) Option {
+	return func(o *options) {
+		o.repeatThreshold = threshold
+		o.repeatWindow = window
 	}
 }

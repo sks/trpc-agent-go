@@ -26,6 +26,7 @@ const (
 type toolLoopWarningPlugin struct {
 	warning           string
 	excludedToolNames map[string]struct{}
+	detector          loopDetector
 }
 
 type detectorState struct {
@@ -48,6 +49,12 @@ func New(opts ...Option) plugin.Plugin {
 	return &toolLoopWarningPlugin{
 		warning:           o.warning,
 		excludedToolNames: o.excludedToolNames,
+		detector: loopDetector{
+			excludedToolNames: o.excludedToolNames,
+			alternationCycles: o.alternationCycles,
+			repeatThreshold:   o.repeatThreshold,
+			repeatWindow:      o.repeatWindow,
+		},
 	}
 }
 
@@ -112,11 +119,7 @@ func (p *toolLoopWarningPlugin) beforeModel(
 	if hasTrailingWarning(args.Request.Messages, p.warning) {
 		return nil, nil
 	}
-	_, matched := matchingTrailingRoundFingerprint(
-		args.Request.Messages,
-		p.excludedToolNames,
-	)
-	if !matched {
+	if !p.detector.looping(args.Request.Messages) {
 		return nil, nil
 	}
 	args.Request.Messages = append(
