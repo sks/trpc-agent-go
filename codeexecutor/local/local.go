@@ -332,6 +332,16 @@ func (e *CodeExecutor) executeCommand(
 		// The child exited cleanly; only background children kept the pipes.
 		return output + backgroundPipeNote, nil
 	}
+	if ctx.Err() == nil && timeoutCtx.Err() != nil {
+		// Name the timeout: the raw error is only "signal: killed", which
+		// reads like an OOM kill or crash to callers and to models.
+		return "", fmt.Errorf(
+			"command timed out after %s and its process group was killed "+
+				"(cwd=%s, cmd=%s): %s: %w",
+			e.Timeout, workDir, strings.Join(cmdArgs, " "), output,
+			timeoutCtx.Err(),
+		)
+	}
 	return "", fmt.Errorf(
 		"command failed (cwd=%s, cmd=%s): %s: %w",
 		workDir, strings.Join(cmdArgs, " "), output, err,
