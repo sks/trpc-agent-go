@@ -113,12 +113,7 @@ func (f *fileToolSet) replaceContent(
 	// Check if old string is found.
 	totalCount := strings.Count(content, req.OldString)
 	if totalCount == 0 {
-		rsp.Message = fmt.Sprintf(
-			"'%s' not found in '%s'",
-			req.OldString,
-			req.FileName,
-		)
-		return rsp, nil
+		return f.replaceIgnoringWhitespace(rsp, req, filePath, st.Mode(), content)
 	}
 	// Calculate number of replacements.
 	numReplacements := req.NumReplacements
@@ -141,11 +136,84 @@ func (f *fileToolSet) replaceContent(
 		rsp.Message = fmt.Sprintf("Error: writing file '%s': %v", req.FileName, err)
 		return rsp, fmt.Errorf("writing file '%s': %w", req.FileName, err)
 	}
+	matchLines := exactMatchLines(content, req.OldString)
+	first := matchLines[0]
 	rsp.Message = fmt.Sprintf(
 		"Successfully replaced %d of %d in '%s'",
 		numReplacements,
 		totalCount,
 		req.FileName,
+	)
+	if numReplacements < totalCount {
+		rsp.Message += fmt.Sprintf(
+			" (old_string occurs at lines %s; only the first %d replaced. "+
+				"Add surrounding lines to old_string to target another, or set num_replacements=-1 to replace all)",
+			formatLines(matchLines), numReplacements,
+		)
+	}
+	rsp.Message += ". Edited text:\n" + snippet(newContent, first, first+strings.Count(req.NewString, "\n"))
+	return rsp, nil
+}
+
+// replaceIgnoringWhitespace is the fallback when old_string is not in the
+// file verbatim: it matches line by line ignoring indentation, trailing
+// spaces and line endings, the usual way a model's copy of a file drifts.
+// A single match is replaced, with new_string re-indented to the file's
+// indentation; several matches change nothing and report their lines; no
+// match reports how to get the exact text.
+func (f *fileToolSet) replaceIgnoringWhitespace(
+	rsp *replaceContentResponse,
+	req *replaceContentRequest,
+	filePath string,
+	mode os.FileMode,
+	content string,
+) (*replaceContentResponse, error) {
+	spans := whitespaceInsensitiveMatches(content, req.OldString)
+	if len(spans) == 0 {
+		rsp.Message = fmt.Sprintf(
+			"'%s' not found in '%s', not even ignoring whitespace. "+
+				"Read the current text with read_file (start_line/num_lines) and copy old_string exactly",
+			req.OldString,
+			req.FileName,
+		)
+		return rsp, nil
+	}
+	if len(spans) > 1 {
+		lines := make([]int, 0, len(spans))
+		for _, sp := range spans {
+			lines = append(lines, lineNumber(content, sp.start))
+		}
+		rsp.Message = fmt.Sprintf(
+			"old_string is not in '%s' verbatim; ignoring whitespace it matches at lines %s, "+
+				"so nothing was changed. Add surrounding lines to old_string to make it unique",
+			req.FileName,
+			formatLines(lines),
+		)
+		return rsp, nil
+	}
+	sp := spans[0]
+	matched := content[sp.start:sp.end]
+	replacement := reindent(req.NewString, req.OldString, matched)
+	if strings.Contains(matched, "\r\n") {
+		replacement = strings.ReplaceAll(strings.ReplaceAll(replacement, "\r\n", "\n"), "\n", "\r\n")
+		// The span ends before the last line's "\n", so it holds that
+		// line's "\r"; keep it.
+		if strings.HasSuffix(matched, "\r") {
+			replacement += "\r"
+		}
+	}
+	newContent := content[:sp.start] + replacement + content[sp.end:]
+	if err := os.WriteFile(filePath, []byte(newContent), mode); err != nil {
+		rsp.Message = fmt.Sprintf("Error: writing file '%s': %v", req.FileName, err)
+		return rsp, fmt.Errorf("writing file '%s': %w", req.FileName, err)
+	}
+	first := lineNumber(content, sp.start)
+	rsp.Message = fmt.Sprintf(
+		"Successfully replaced 1 of 1 in '%s' (old_string matched at line %d ignoring whitespace differences; "+
+			"new_string was re-indented to match). Edited text:\n%s",
+		req.FileName,
+		first,
+		snippet(newContent, first, first+strings.Count(replacement, "\n")),
 	)
 	return rsp, nil
 }
@@ -157,7 +225,11 @@ func (f *fileToolSet) replaceContentTool() tool.CallableTool {
 		function.WithName("replace_content"),
 		function.WithDescription(
 			"Replace a string in a file under base_directory. "+
-				"Supports multi-line old_string/new_string.",
+				"Supports multi-line old_string/new_string. "+
+				"If old_string is not in the file verbatim, a unique match ignoring "+
+				"indentation, trailing spaces and line endings is used (new_string is "+
+				"re-indented to fit). The result lists every match's line number and "+
+				"shows the edited lines.",
 		),
 	)
 }
