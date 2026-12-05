@@ -32,6 +32,11 @@
 // WithExcludedToolNames can exclude polling or other tools whose repeated
 // results are expected.
 //
+// Two further stuck patterns are opt-in: WithAlternationDetection warns when
+// the trailing rounds alternate between two rounds (A, B, A, B), and
+// WithRepeatedCallDetection warns when one call with the same arguments and
+// result recurs within a window of rounds even with other calls between.
+//
 // The plugin makes no additional model or tool calls. It does not stop or
 // retry the invocation.
 package toolloopwarning
