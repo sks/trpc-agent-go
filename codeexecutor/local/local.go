@@ -14,8 +14,11 @@
 package local
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +38,7 @@ type CodeExecutor struct {
 	inputsHostBase     string
 	autoInputs         bool
 	workspaceMode      WorkspaceMode
+	maxOutputBytes     int
 }
 
 // CodeExecutorOption configures a local CodeExecutor.
@@ -76,6 +80,14 @@ func WithWorkspaceMode(mode WorkspaceMode) CodeExecutorOption {
 	return func(l *CodeExecutor) { l.workspaceMode = mode }
 }
 
+// WithMaxOutputBytes bounds the combined stdout+stderr kept in memory per
+// code block. Once exceeded, the first and last halves are kept and the
+// middle is replaced by an omission marker. Zero or negative (the default)
+// keeps all output.
+func WithMaxOutputBytes(n int) CodeExecutorOption {
+	return func(l *CodeExecutor) { l.maxOutputBytes = n }
+}
+
 // WithCodeBlockDelimiter sets the code block delimiter.
 func WithCodeBlockDelimiter(
 	delimiter codeexecutor.CodeBlockDelimiter,
@@ -87,6 +99,18 @@ var defaultCodeBlockDelimiter = codeexecutor.CodeBlockDelimiter{
 	Start: "```",
 	End:   "```",
 }
+
+// defaultPipeDrainDelay bounds how long a command waits for its stdout and
+// stderr to close after the child exited or was killed. Background
+// processes that inherited the pipes would otherwise block Wait until they
+// exit on their own.
+const defaultPipeDrainDelay = 5 * time.Second
+
+// backgroundPipeNote is appended when the command exited but a background
+// process it started still held the output pipes.
+const backgroundPipeNote = "\n[command finished but a background process " +
+	"still held stdout/stderr; later output is not captured. Redirect " +
+	"background output to a file, e.g. `nohup cmd > out.log 2>&1 &`.]\n"
 
 const (
 	codeFilePatternBase = "code_*"
@@ -290,14 +314,39 @@ func (e *CodeExecutor) executeCommand(
 		timeoutCtx, cmdArgs[0], cmdArgs[1:]...,
 	)
 	cmd.Dir = workDir
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf(
-			"command failed (cwd=%s, cmd=%s): %s: %w",
-			workDir, strings.Join(cmdArgs, " "), string(output), err,
-		)
+	// Kill the whole process group on timeout, and stop waiting for pipes
+	// held open by background children shortly after the child exits.
+	setProcessGroup(cmd)
+	cmd.WaitDelay = defaultPipeDrainDelay
+
+	sink, render := e.newOutputSink()
+	cmd.Stdout = sink
+	cmd.Stderr = sink // same writer: exec serializes writes to one goroutine
+	err := cmd.Run()
+	output := render()
+	if err == nil {
+		return output, nil
 	}
-	return string(output), nil
+	if timeoutCtx.Err() == nil && ctx.Err() == nil &&
+		errors.Is(err, exec.ErrWaitDelay) {
+		// The child exited cleanly; only background children kept the pipes.
+		return output + backgroundPipeNote, nil
+	}
+	return "", fmt.Errorf(
+		"command failed (cwd=%s, cmd=%s): %s: %w",
+		workDir, strings.Join(cmdArgs, " "), output, err,
+	)
+}
+
+// newOutputSink returns the writer for a command's combined output and a
+// function rendering what was kept, honoring WithMaxOutputBytes.
+func (e *CodeExecutor) newOutputSink() (io.Writer, func() string) {
+	if e.maxOutputBytes > 0 {
+		buf := newHeadTailBuffer(e.maxOutputBytes)
+		return buf, buf.String
+	}
+	var buf bytes.Buffer
+	return &buf, buf.String
 }
 
 // CodeBlockDelimiter returns the code block delimiter used by the local
