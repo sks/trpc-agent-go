@@ -69,6 +69,13 @@ type Runtime struct {
 	InputsHostBase      string
 	AutoInputs          bool
 	Mode                WorkspaceMode
+	// BareWorkspace runs programs in the workspace directory exactly as it
+	// is: no skills/work/runs/out layout, no metadata file and no per-run
+	// directory. Use it when the workspace is a user's own directory (for
+	// example a repository an agent shell runs in), where scaffolding would
+	// show up as untracked files. Explicit StageInputs/CollectOutputs calls
+	// still create the layout they need.
+	BareWorkspace bool
 }
 
 // WorkspaceMode controls how the local runtime chooses workspace roots.
@@ -110,6 +117,12 @@ func WithRuntimeWorkspaceMode(mode WorkspaceMode) RuntimeOption {
 // WithReadOnlyStagedSkill toggles making staged skill trees read-only.
 func WithReadOnlyStagedSkill(readOnly bool) RuntimeOption {
 	return func(r *Runtime) { r.ReadOnlyStagedSkill = readOnly }
+}
+
+// WithBareWorkspace makes StartProgram and trusted-local CreateWorkspace
+// leave the workspace directory untouched (see Runtime.BareWorkspace).
+func WithBareWorkspace(enable bool) RuntimeOption {
+	return func(r *Runtime) { r.BareWorkspace = enable }
 }
 
 // WithInputsHostBase sets the host directory that will be exposed
@@ -233,10 +246,13 @@ func (r *Runtime) createTrustedWorkspace(
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return codeexecutor.Workspace{}, err
 	}
+	ws := codeexecutor.Workspace{ID: execID, Path: root}
+	if r.BareWorkspace {
+		return ws, nil
+	}
 	if _, err := codeexecutor.EnsureLayout(root); err != nil {
 		return codeexecutor.Workspace{}, err
 	}
-	ws := codeexecutor.Workspace{ID: execID, Path: root}
 	if r.AutoInputs && r.InputsHostBase != "" {
 		specs := []codeexecutor.InputSpec{{
 			From: "host://" + r.InputsHostBase,

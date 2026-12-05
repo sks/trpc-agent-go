@@ -480,6 +480,12 @@ func (r *Runtime) buildProgramEnv(
 	} else if !envMapHasKey(spec.Env, envPathKey) {
 		env = append(env, envPathKey+"="+cleanEnvPath())
 	}
+	if r.BareWorkspace {
+		for k, v := range spec.Env {
+			env = append(env, fmt.Sprintf("%s=%s", k, v))
+		}
+		return env, nil
+	}
 	if _, err := codeexecutor.EnsureLayout(ws.Path); err != nil {
 		return nil, err
 	}
