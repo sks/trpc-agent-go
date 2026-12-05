@@ -712,3 +712,47 @@ func waitInteractiveStatus(
 	t.Fatal("interactive program did not reach expected status")
 	return codeexecutor.ProgramPoll{}
 }
+
+func TestStartProgram_BareWorkspaceLeavesDirUntouched(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	dir := t.TempDir()
+	rt := NewRuntimeWithOptions(
+		dir,
+		WithRuntimeWorkspaceMode(WorkspaceModeTrustedLocal),
+		WithBareWorkspace(true),
+	)
+	ws, err := rt.CreateWorkspace(context.Background(), "bare", codeexecutor.WorkspacePolicy{})
+	require.NoError(t, err)
+
+	proc, err := rt.StartProgram(context.Background(), ws, codeexecutor.InteractiveProgramSpec{
+		RunProgramSpec: codeexecutor.RunProgramSpec{
+			Cmd:      "sh",
+			Args:     []string{"-c", "echo ok"},
+			CleanEnv: true,
+			Env:      map[string]string{"KEEP": "1"},
+			Timeout:  10 * time.Second,
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = proc.Close() })
+	require.Eventually(t, func() bool {
+		return proc.Poll(nil).Status == codeexecutor.ProgramStatusExited
+	}, 5*time.Second, 10*time.Millisecond)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "bare workspace must not scaffold the directory")
+
+	env, err := rt.buildProgramEnv(ws, codeexecutor.RunProgramSpec{
+		CleanEnv: true,
+		Env:      map[string]string{"KEEP": "1"},
+	})
+	require.NoError(t, err)
+	keep, ok := envValue(env, "KEEP")
+	require.True(t, ok)
+	require.Equal(t, "1", keep)
+	_, hasRunDir := envValue(env, codeexecutor.EnvRunDir)
+	require.False(t, hasRunDir)
+}
