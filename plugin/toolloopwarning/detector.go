@@ -19,6 +19,107 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/model"
 )
 
+// loopDetector decides whether the trailing tool rounds of a request show
+// the agent stuck: two identical consecutive rounds (always), and, when
+// enabled, A-B alternation or one call recurring within a window.
+type loopDetector struct {
+	excludedToolNames map[string]struct{}
+	alternationCycles int
+	repeatThreshold   int
+	repeatWindow      int
+}
+
+func (d loopDetector) looping(messages []model.Message) bool {
+	if _, matched := matchingTrailingRoundFingerprint(messages, d.excludedToolNames); matched {
+		return true
+	}
+	return d.alternating(messages) || d.repeatingCall(messages)
+}
+
+// trailingRounds parses up to limit complete tool rounds from the end of
+// messages, latest first, stopping at the first message that is not part of
+// a complete round.
+func trailingRounds(messages []model.Message, limit int) []toolRound {
+	rounds := make([]toolRound, 0, limit)
+	end := len(messages)
+	for len(rounds) < limit {
+		round, start, ok := parseTrailingToolRound(messages, end)
+		if !ok {
+			break
+		}
+		rounds = append(rounds, round)
+		end = start
+	}
+	return rounds
+}
+
+// alternating reports whether the last 2*alternationCycles rounds alternate
+// between two different round fingerprints.
+func (d loopDetector) alternating(messages []model.Message) bool {
+	if d.alternationCycles < 2 {
+		return false
+	}
+	need := 2 * d.alternationCycles
+	rounds := trailingRounds(messages, need)
+	if len(rounds) < need {
+		return false
+	}
+	fingerprints := make([]string, 0, need)
+	for _, round := range rounds {
+		if roundContainsExcludedTool(round, d.excludedToolNames) {
+			return false
+		}
+		fp, ok := fingerprintRound(round.toolCalls, round.results)
+		if !ok {
+			return false
+		}
+		fingerprints = append(fingerprints, fp)
+	}
+	if fingerprints[0] == fingerprints[1] {
+		return false
+	}
+	for i := 2; i < need; i++ {
+		if fingerprints[i] != fingerprints[i%2] {
+			return false
+		}
+	}
+	return true
+}
+
+// repeatingCall reports whether a call in the latest round (same tool,
+// canonical arguments and result) occurs at least repeatThreshold times in
+// the trailing repeatWindow rounds. Excluded tools never count.
+func (d loopDetector) repeatingCall(messages []model.Message) bool {
+	if d.repeatThreshold < 2 || d.repeatWindow < d.repeatThreshold {
+		return false
+	}
+	rounds := trailingRounds(messages, d.repeatWindow)
+	if len(rounds) < d.repeatThreshold {
+		return false
+	}
+	counts := make(map[string]int)
+	for _, round := range rounds {
+		for i, call := range round.toolCalls {
+			if _, excluded := d.excludedToolNames[call.Function.Name]; excluded {
+				continue
+			}
+			if fp, ok := fingerprintRound(round.toolCalls[i:i+1], round.results[i:i+1]); ok {
+				counts[fp]++
+			}
+		}
+	}
+	for i, call := range rounds[0].toolCalls {
+		if _, excluded := d.excludedToolNames[call.Function.Name]; excluded {
+			continue
+		}
+		fp, ok := fingerprintRound(rounds[0].toolCalls[i:i+1], rounds[0].results[i:i+1])
+		if ok && counts[fp] >= d.repeatThreshold {
+			return true
+		}
+	}
+	return false
+}
+
 type toolRound struct {
 	toolCalls []model.ToolCall
 	results   []model.Message
