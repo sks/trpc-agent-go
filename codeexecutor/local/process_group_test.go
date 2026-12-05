@@ -54,6 +54,18 @@ func TestExecuteCode_TimeoutKillsProcessGroup(t *testing.T) {
 	out, elapsed := runBash(t, exec, "sleep 30 | cat")
 	require.Less(t, elapsed, 10*time.Second)
 	require.Contains(t, out, "Error executing code block 0")
+	require.Contains(t, out, "command timed out after 500ms")
+	require.Contains(t, out, context.DeadlineExceeded.Error())
+}
+
+func TestExecuteCode_FailureIsNotReportedAsTimeout(t *testing.T) {
+	exec := local.New(
+		local.WithWorkDir(t.TempDir()),
+		local.WithTimeout(10*time.Second),
+	)
+	out, _ := runBash(t, exec, "echo boom; exit 3")
+	require.Contains(t, out, "boom")
+	require.NotContains(t, out, "timed out")
 }
 
 func TestExecuteCode_BackgroundChildHoldingStdout(t *testing.T) {
