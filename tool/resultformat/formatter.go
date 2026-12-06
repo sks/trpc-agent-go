@@ -12,16 +12,24 @@ package resultformat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 )
+
+// ErrNotFormatted is returned by a Formatter that declines a result. The
+// framework then builds the tool message as if no formatter were set, so a
+// formatter can render the results it understands and leave the rest, such as
+// multimodal content, to the default path. Wrap it with %w to add context.
+var ErrNotFormatted = errors.New("resultformat: result not formatted")
 
 // Formatter formats a final tool result as model-visible message content.
 // Implementations must treat result as read-only. The same value is observed
 // afterwards by ToolResultMessages callbacks, so modifying a pointer, map, or
 // slice result in place makes consumers of one tool call disagree about what
 // the tool returned. Implementations may be called concurrently and must
-// provide their own synchronization when they hold mutable state.
+// provide their own synchronization when they hold mutable state. Return an
+// error wrapping ErrNotFormatted to leave a result to the default rendering.
 type Formatter interface {
 	Format(ctx context.Context, result any) (string, error)
 }

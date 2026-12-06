@@ -12,6 +12,8 @@ package processor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -194,6 +196,57 @@ func TestExecuteToolCall_ResultContentFormatterAndHookPrecedence(t *testing.T) {
 			} else {
 				assert.Zero(t, formatterCalls)
 			}
+		})
+	}
+}
+
+func TestExecuteToolCall_FormatterDeclineUsesDefaultMessage(t *testing.T) {
+	var formatterCalls int
+	decline := function.WithResultFormatter(resultformat.FormatterFunc[any](func(
+		context.Context, any,
+	) (string, error) {
+		formatterCalls++
+		return "", fmt.Errorf("leave it: %w", resultformat.ErrNotFormatted)
+	}))
+	for _, tt := range []struct {
+		name  string
+		tool  tool.Tool
+		check func(t *testing.T, msg model.Message)
+	}{
+		{
+			name: "content parts",
+			tool: function.NewFunctionTool(
+				func(context.Context, struct{}) (model.ToolResultContent, error) {
+					return imageToolResultContent(), nil
+				},
+				function.WithName("read"), decline,
+			),
+			check: func(t *testing.T, msg model.Message) {
+				assert.Empty(t, msg.Content)
+				assert.Equal(t, []model.ContentPart(imageToolResultContent()), msg.ContentParts)
+			},
+		},
+		{
+			name: "json",
+			tool: function.NewFunctionTool(
+				func(context.Context, struct{}) (map[string]string, error) {
+					return map[string]string{"a": "<b>"}, nil
+				},
+				function.WithName("read"), decline,
+			),
+			check: func(t *testing.T, msg model.Message) {
+				assert.Equal(t, `{"a":"<b>"}`, strings.TrimSpace(msg.Content))
+				assert.Empty(t, msg.ContentParts)
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			formatterCalls = 0
+			choices := requireResultFormatToolCall(t,
+				NewFunctionCallResponseProcessor(false, nil), "read", tt.tool)
+			require.Len(t, choices, 1)
+			tt.check(t, choices[0].Message)
+			assert.Equal(t, 1, formatterCalls)
 		})
 	}
 }

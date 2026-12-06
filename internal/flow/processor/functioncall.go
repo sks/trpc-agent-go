@@ -4178,38 +4178,7 @@ func buildDefaultToolMessage(
 	needsStateDeltaInput bool,
 ) (model.Message, []byte, error) {
 	if formatter == nil {
-		if msg, ok := itool.ResultMessage(result); ok {
-			msg.ToolID = toolCallID
-			if !needsStateDeltaInput {
-				return msg, nil, nil
-			}
-			// Model content and the tool's state protocol are independent.
-			// StateDelta providers continue to consume the raw result's JSON.
-			stateDeltaInput, err := marshalStateDeltaInput(result)
-			if err != nil {
-				return model.Message{}, nil,
-					fmt.Errorf("%s: %w", ErrorMarshalResult, err)
-			}
-			return msg, stateDeltaInput, nil
-		}
-		// Preserve legacy tool message serialization for default fallback content.
-		// Use marshalJSONNoHTMLEscape so that <, >, & in tool output (e.g. Go source
-		// code containing "<-done") are preserved verbatim instead of being escaped
-		// to \u003c, \u003e, \u0026 which confuses LLMs reading the content.
-		resultBytes, err := marshalJSONNoHTMLEscape(result)
-		if err != nil {
-			return model.Message{}, nil,
-				fmt.Errorf("%s: %w", ErrorMarshalResult, err)
-		}
-		msg := model.Message{
-			Role:    model.RoleTool,
-			Content: string(resultBytes),
-			ToolID:  toolCallID,
-		}
-		if !needsStateDeltaInput {
-			return msg, nil, nil
-		}
-		return msg, resultBytes, nil
+		return buildUnformattedToolMessage(toolCallID, result, needsStateDeltaInput)
 	}
 
 	// Serialize the state payload before formatting. A formatter that mutates
@@ -4226,6 +4195,11 @@ func buildDefaultToolMessage(
 		}
 	}
 	content, err := formatToolResultWithRecover(ctx, formatter, result)
+	if errors.Is(err, resultformat.ErrNotFormatted) {
+		// The formatter declined this result, so it reaches the model the way
+		// an unformatted result would, media parts included.
+		return buildUnformattedToolMessage(toolCallID, result, needsStateDeltaInput)
+	}
 	if err != nil {
 		return model.Message{}, stateDeltaInput,
 			fmt.Errorf("%s: %w", ErrorFormatResult, err)
@@ -4235,6 +4209,48 @@ func buildDefaultToolMessage(
 		Content: content,
 		ToolID:  toolCallID,
 	}, stateDeltaInput, nil
+}
+
+// buildUnformattedToolMessage builds the tool message for a result that no
+// formatter rendered: multimodal results keep their content parts and every
+// other result is sent as JSON.
+func buildUnformattedToolMessage(
+	toolCallID string,
+	result any,
+	needsStateDeltaInput bool,
+) (model.Message, []byte, error) {
+	if msg, ok := itool.ResultMessage(result); ok {
+		msg.ToolID = toolCallID
+		if !needsStateDeltaInput {
+			return msg, nil, nil
+		}
+		// Model content and the tool's state protocol are independent.
+		// StateDelta providers continue to consume the raw result's JSON.
+		stateDeltaInput, err := marshalStateDeltaInput(result)
+		if err != nil {
+			return model.Message{}, nil,
+				fmt.Errorf("%s: %w", ErrorMarshalResult, err)
+		}
+		return msg, stateDeltaInput, nil
+	}
+	// Preserve legacy tool message serialization for default fallback content.
+	// Use marshalJSONNoHTMLEscape so that <, >, & in tool output (e.g. Go source
+	// code containing "<-done") are preserved verbatim instead of being escaped
+	// to \u003c, \u003e, \u0026 which confuses LLMs reading the content.
+	resultBytes, err := marshalJSONNoHTMLEscape(result)
+	if err != nil {
+		return model.Message{}, nil,
+			fmt.Errorf("%s: %w", ErrorMarshalResult, err)
+	}
+	msg := model.Message{
+		Role:    model.RoleTool,
+		Content: string(resultBytes),
+		ToolID:  toolCallID,
+	}
+	if !needsStateDeltaInput {
+		return msg, nil, nil
+	}
+	return msg, resultBytes, nil
 }
 
 // formatToolResultWithRecover converts formatter panics into flow errors so a
