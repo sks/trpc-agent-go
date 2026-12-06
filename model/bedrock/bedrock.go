@@ -564,11 +564,7 @@ func convertMessages(messages []model.Message) ([]types.Message, []types.SystemC
 					&types.ContentBlockMemberToolResult{
 						Value: types.ToolResultBlock{
 							ToolUseId: aws.String(msg.ToolID),
-							Content: []types.ToolResultContentBlock{
-								&types.ToolResultContentBlockMemberText{
-									Value: msg.Content,
-								},
-							},
+							Content:   convertToolResultContent(msg),
 						},
 					},
 				},
@@ -598,28 +594,76 @@ func convertUserContentBlocks(msg model.Message) ([]types.ContentBlock, error) {
 			if part.Text != nil && *part.Text != "" {
 				blocks = append(blocks, &types.ContentBlockMemberText{Value: *part.Text})
 			}
-		case model.ContentTypeImage:
-			if part.Image != nil {
-				imageBlock, err := convertImageToBlock(part.Image)
-				if err != nil {
-					return nil, err
-				}
-				blocks = append(blocks, imageBlock)
-			}
-		case model.ContentTypeFile:
-			if part.File != nil {
-				fileBlock, err := convertFileToBlock(part.File)
-				if err != nil {
-					return nil, err
-				}
-				blocks = append(blocks, fileBlock)
-			}
+		case "":
 		default:
-			return nil, fmt.Errorf("bedrock: unsupported content part type %q", part.Type)
+			if block := convertMediaPart(part); block != nil {
+				blocks = append(blocks, block)
+			}
 		}
 	}
 
 	return blocks, nil
+}
+
+// convertMediaPart converts an image or file part to a Bedrock block. A part
+// Bedrock cannot take (audio, video, an image URL, a file ID, an empty
+// payload) becomes a text note instead of failing the request. It returns nil
+// for a part with no payload at all.
+func convertMediaPart(part model.ContentPart) types.ContentBlock {
+	var (
+		block types.ContentBlock
+		err   = fmt.Errorf("this model does not accept %s", part.Type)
+	)
+	switch {
+	case part.Type == model.ContentTypeImage && part.Image == nil,
+		part.Type == model.ContentTypeFile && part.File == nil:
+		return nil // nothing was attached
+	case part.Type == model.ContentTypeImage:
+		block, err = convertImageToBlock(part.Image)
+	case part.Type == model.ContentTypeFile:
+		block, err = convertFileToBlock(part.File)
+	}
+	if err != nil {
+		return &types.ContentBlockMemberText{Value: model.OmittedContentNote(part, strings.TrimPrefix(err.Error(), "bedrock: "))}
+	}
+	return block
+}
+
+// convertToolResultContent converts a tool result into ToolResult content.
+// Text, images and documents from a structured result
+// (model.ToolResultContent) are sent natively; anything else becomes a text
+// note, so the model sees what a tool returned instead of an error.
+func convertToolResultContent(msg model.Message) []types.ToolResultContentBlock {
+	if len(msg.ContentParts) == 0 {
+		return []types.ToolResultContentBlock{&types.ToolResultContentBlockMemberText{Value: msg.Content}}
+	}
+	content := make([]types.ToolResultContentBlock, 0, 1+len(msg.ContentParts))
+	if msg.Content != "" {
+		content = append(content, &types.ToolResultContentBlockMemberText{Value: msg.Content})
+	}
+	for _, part := range msg.ContentParts {
+		if part.Type == "" {
+			continue
+		}
+		if part.Type == model.ContentTypeText {
+			if part.Text != nil && *part.Text != "" {
+				content = append(content, &types.ToolResultContentBlockMemberText{Value: *part.Text})
+			}
+			continue
+		}
+		switch b := convertMediaPart(part).(type) {
+		case *types.ContentBlockMemberImage:
+			content = append(content, &types.ToolResultContentBlockMemberImage{Value: b.Value})
+		case *types.ContentBlockMemberDocument:
+			content = append(content, &types.ToolResultContentBlockMemberDocument{Value: b.Value})
+		case *types.ContentBlockMemberText:
+			content = append(content, &types.ToolResultContentBlockMemberText{Value: b.Value})
+		}
+	}
+	if len(content) == 0 {
+		return []types.ToolResultContentBlock{&types.ToolResultContentBlockMemberText{Value: msg.Content}}
+	}
+	return content
 }
 
 // convertAssistantContentBlocks converts assistant messages to Bedrock content blocks.
@@ -652,8 +696,11 @@ func convertAssistantContentBlocks(msg model.Message) ([]types.ContentBlock, err
 			if part.Text != nil && *part.Text != "" {
 				blocks = append(blocks, &types.ContentBlockMemberText{Value: *part.Text})
 			}
+		case "":
 		default:
-			return nil, fmt.Errorf("bedrock: unsupported content part type %q in assistant message", part.Type)
+			blocks = append(blocks, &types.ContentBlockMemberText{
+				Value: model.OmittedContentNote(part, "assistant messages carry text only"),
+			})
 		}
 	}
 

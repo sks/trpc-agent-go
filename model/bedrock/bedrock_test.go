@@ -2366,12 +2366,14 @@ func TestConvertUserContentBlocks_UnsupportedType(t *testing.T) {
 	msg := model.Message{
 		ContentParts: []model.ContentPart{
 			{Type: model.ContentType("unknown_type")},
+			{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
 		},
 	}
-	_, err := convertUserContentBlocks(msg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported content part type")
-	assert.Contains(t, err.Error(), "unknown_type")
+	blocks, err := convertUserContentBlocks(msg)
+	require.NoError(t, err)
+	require.Len(t, blocks, 2)
+	assert.Equal(t, "[unknown_type content omitted: this model does not accept unknown_type]", blocks[0].(*types.ContentBlockMemberText).Value)
+	assert.Equal(t, "[audio content (wav, 1 B) omitted: this model does not accept audio]", blocks[1].(*types.ContentBlockMemberText).Value)
 }
 
 // TestConvertUserContentBlocks_FileWithData verifies that file content parts are converted correctly.
@@ -2414,9 +2416,10 @@ func TestConvertAssistantContentBlocks_UnsupportedType(t *testing.T) {
 			{Type: model.ContentTypeImage},
 		},
 	}
-	_, err := convertAssistantContentBlocks(msg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported content part type")
+	blocks, err := convertAssistantContentBlocks(msg)
+	require.NoError(t, err)
+	require.Len(t, blocks, 1)
+	assert.Equal(t, "[image content omitted: assistant messages carry text only]", blocks[0].(*types.ContentBlockMemberText).Value)
 }
 
 // TestConvertImageToBlock_EmptyImage verifies that an image with neither data nor URL returns an error.
@@ -2429,7 +2432,7 @@ func TestConvertImageToBlock_EmptyImage(t *testing.T) {
 
 // TestConvertMessages_UnsupportedContentTypeReturnsError verifies that convertMessages
 // propagates errors from unsupported content types to the caller.
-func TestConvertMessages_UnsupportedContentTypeReturnsError(t *testing.T) {
+func TestConvertMessages_UnsupportedContentTypeBecomesNote(t *testing.T) {
 	messages := []model.Message{
 		{
 			Role: model.RoleUser,
@@ -2438,14 +2441,15 @@ func TestConvertMessages_UnsupportedContentTypeReturnsError(t *testing.T) {
 			},
 		},
 	}
-	_, _, err := convertMessages(messages)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported content part type")
+	out, _, err := convertMessages(messages)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	assert.Contains(t, out[0].Content[0].(*types.ContentBlockMemberText).Value, "unknown_type content omitted")
 }
 
 // TestConvertMessages_URLImageReturnsError verifies that a user message with only a URL image
 // returns an error instead of silently dropping the message.
-func TestConvertMessages_URLImageReturnsError(t *testing.T) {
+func TestConvertMessages_URLImageBecomesNote(t *testing.T) {
 	messages := []model.Message{
 		{
 			Role: model.RoleUser,
@@ -2454,9 +2458,10 @@ func TestConvertMessages_URLImageReturnsError(t *testing.T) {
 			},
 		},
 	}
-	_, _, err := convertMessages(messages)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "URL-based images are not supported")
+	out, _, err := convertMessages(messages)
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	assert.Contains(t, out[0].Content[0].(*types.ContentBlockMemberText).Value, "[image content (img.png) omitted: URL-based images are not supported")
 }
 
 // TestConvertFileToBlock_Success verifies successful file to document block conversion.
@@ -2555,4 +2560,23 @@ func TestInferDocumentFormatFromMimeType(t *testing.T) {
 			assert.Equal(t, tt.expected, inferDocumentFormatFromMimeType(tt.input))
 		})
 	}
+}
+
+func TestConvertMessages_ToolResultMedia(t *testing.T) {
+	result := model.NewToolMessage("t1", "view_image", "Loaded board.png")
+	result.ContentParts = []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{Data: []byte("png"), Format: "png"}},
+		{Type: model.ContentTypeFile, File: &model.File{Name: "r.pdf", MimeType: "application/pdf", Data: []byte("%PDF")}},
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+	}
+
+	out, _, err := convertMessages([]model.Message{result})
+
+	require.NoError(t, err)
+	block := out[0].Content[0].(*types.ContentBlockMemberToolResult).Value
+	require.Len(t, block.Content, 4)
+	assert.Equal(t, "Loaded board.png", block.Content[0].(*types.ToolResultContentBlockMemberText).Value)
+	assert.IsType(t, &types.ToolResultContentBlockMemberImage{}, block.Content[1])
+	assert.IsType(t, &types.ToolResultContentBlockMemberDocument{}, block.Content[2])
+	assert.Contains(t, block.Content[3].(*types.ToolResultContentBlockMemberText).Value, "audio content")
 }

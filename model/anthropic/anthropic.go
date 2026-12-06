@@ -1381,7 +1381,11 @@ func convertMessages(messages []model.Message) ([]anthropic.MessageParam, []anth
 			}
 			conversation = append(conversation, converted)
 		case model.RoleTool:
-			conversation = append(conversation, convertToolResult(message))
+			converted, err := convertToolResultMessage(message)
+			if err != nil {
+				return nil, nil, err
+			}
+			conversation = append(conversation, converted)
 		case model.RoleUser:
 			converted, err := convertUserMessage(message)
 			if err != nil {
@@ -1418,12 +1422,9 @@ func convertMessages(messages []model.Message) ([]anthropic.MessageParam, []anth
 		// Gather contiguous tool results and wrap into a single user message to support parallel tool invocation.
 		blocks := make([]anthropic.ContentBlockParamUnion, 0, len(conversation[l].Content))
 		for r+1 < len(conversation) && isToolResult(conversation[r+1]) {
-			toolResult := conversation[r+1].Content[0].OfToolResult
-			blocks = append(blocks, anthropic.NewToolResultBlock(
-				toolResult.ToolUseID,
-				toolResult.Content[0].OfText.Text,
-				toolResult.IsError.Value,
-			))
+			blocks = append(blocks, anthropic.ContentBlockParamUnion{
+				OfToolResult: conversation[r+1].Content[0].OfToolResult,
+			})
 			r++
 		}
 		mergedConversation = append(mergedConversation, anthropic.NewUserMessage(blocks...))
@@ -1449,7 +1450,18 @@ func convertUserMessage(message model.Message) (anthropic.MessageParam, error) {
 	return anthropic.NewUserMessage(blocks...), nil
 }
 
+// convertUserContentPart converts one user or tool content part. A part
+// Anthropic cannot take (audio, video, an unsupported file or image type, or
+// an empty payload) becomes a text note instead of failing the request.
 func convertUserContentPart(part model.ContentPart) (anthropic.ContentBlockParamUnion, bool, error) {
+	block, ok, err := convertSupportedContentPart(part)
+	if err != nil {
+		return anthropic.NewTextBlock(model.OmittedContentNote(part, err.Error())), true, nil
+	}
+	return block, ok, nil
+}
+
+func convertSupportedContentPart(part model.ContentPart) (anthropic.ContentBlockParamUnion, bool, error) {
 	switch part.Type {
 	case model.ContentTypeText:
 		if part.Text == nil {
@@ -1462,8 +1474,10 @@ func convertUserContentPart(part model.ContentPart) (anthropic.ContentBlockParam
 	case model.ContentTypeFile:
 		block, err := convertFileContentPart(part.File)
 		return block, true, err
-	case model.ContentTypeAudio:
-		return anthropic.ContentBlockParamUnion{}, false, fmt.Errorf("audio content is not supported")
+	case model.ContentTypeAudio, model.ContentTypeVideo:
+		return anthropic.ContentBlockParamUnion{}, false, fmt.Errorf("this model does not accept %s", part.Type)
+	case "":
+		return anthropic.ContentBlockParamUnion{}, false, nil
 	default:
 		return anthropic.ContentBlockParamUnion{}, false, fmt.Errorf("unsupported content type %q", part.Type)
 	}
@@ -1676,7 +1690,7 @@ func convertAssistantMessageContent(message model.Message) (anthropic.MessagePar
 	if message.Content != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(message.Content))
 	}
-	for i, part := range message.ContentParts {
+	for _, part := range message.ContentParts {
 		switch part.Type {
 		case model.ContentTypeText:
 			if part.Text == nil {
@@ -1684,7 +1698,7 @@ func convertAssistantMessageContent(message model.Message) (anthropic.MessagePar
 			}
 			blocks = append(blocks, anthropic.NewTextBlock(*part.Text))
 		default:
-			return anthropic.MessageParam{}, fmt.Errorf("anthropic: assistant content part %d: unsupported content type %q", i, part.Type)
+			blocks = append(blocks, anthropic.NewTextBlock(model.OmittedContentNote(part, "assistant messages carry text only")))
 		}
 	}
 	// Append tool use blocks.
@@ -1711,9 +1725,67 @@ func decodeToolArguments(args []byte) any {
 	return decoded
 }
 
-// convertToolResult wraps a tool result into a user message with a ToolResult block.
+// convertToolResult wraps a text-only tool result into a user message with a ToolResult block.
 func convertToolResult(message model.Message) anthropic.MessageParam {
 	return anthropic.NewUserMessage(anthropic.NewToolResultBlock(message.ToolID, message.Content, false))
+}
+
+// convertToolResultMessage wraps a tool result into a user message with a
+// ToolResult block. Text, image and document parts of a structured result
+// (model.ToolResultContent) are sent inside the tool_result block, where
+// Anthropic accepts them natively, so the model sees an image a tool returned
+// right next to the call that produced it. Parts Anthropic cannot take in a
+// tool result (audio, video) become a short text note instead of failing the
+// whole request.
+func convertToolResultMessage(message model.Message) (anthropic.MessageParam, error) {
+	if len(message.ContentParts) == 0 {
+		return convertToolResult(message), nil
+	}
+	content := make([]anthropic.ToolResultBlockParamContentUnion, 0, 1+len(message.ContentParts))
+	if message.Content != "" {
+		content = append(content, anthropic.ToolResultBlockParamContentUnion{
+			OfText: &anthropic.TextBlockParam{Text: message.Content},
+		})
+	}
+	for i, part := range message.ContentParts {
+		item, ok, err := convertToolResultContentPart(part)
+		if err != nil {
+			return anthropic.MessageParam{}, fmt.Errorf("anthropic: convert tool result content part %d: %w", i, err)
+		}
+		if ok {
+			content = append(content, item)
+		}
+	}
+	if len(content) == 0 {
+		return convertToolResult(message), nil
+	}
+	return anthropic.NewUserMessage(anthropic.ContentBlockParamUnion{
+		OfToolResult: &anthropic.ToolResultBlockParam{
+			ToolUseID: message.ToolID,
+			Content:   content,
+			IsError:   anthropic.Bool(false),
+		},
+	}), nil
+}
+
+// convertToolResultContentPart converts one structured tool-result part into
+// tool_result content. It reports ok=false for parts that carry nothing.
+func convertToolResultContentPart(part model.ContentPart) (anthropic.ToolResultBlockParamContentUnion, bool, error) {
+	block, ok, err := convertUserContentPart(part)
+	if err != nil || !ok {
+		return anthropic.ToolResultBlockParamContentUnion{}, ok, err
+	}
+	switch {
+	case block.OfImage != nil:
+		return anthropic.ToolResultBlockParamContentUnion{OfImage: block.OfImage}, true, nil
+	case block.OfDocument != nil:
+		return anthropic.ToolResultBlockParamContentUnion{OfDocument: block.OfDocument}, true, nil
+	case block.OfText != nil:
+		return anthropic.ToolResultBlockParamContentUnion{OfText: block.OfText}, true, nil
+	}
+	return anthropic.ToolResultBlockParamContentUnion{
+		OfText: &anthropic.TextBlockParam{Text: model.OmittedContentNote(part, "not supported in a tool result")},
+	}, true, nil
 }
 
 // convertSystemMessageContent converts message content to system message content union.
@@ -1724,7 +1796,7 @@ func convertSystemMessageContent(message model.Message) ([]anthropic.TextBlockPa
 			Text: message.Content,
 		})
 	}
-	for i, part := range message.ContentParts {
+	for _, part := range message.ContentParts {
 		switch part.Type {
 		case model.ContentTypeText:
 			if part.Text == nil {
@@ -1734,7 +1806,9 @@ func convertSystemMessageContent(message model.Message) ([]anthropic.TextBlockPa
 				Text: *part.Text,
 			})
 		default:
-			return nil, fmt.Errorf("anthropic: system content part %d: unsupported content type %q", i, part.Type)
+			blocks = append(blocks, anthropic.TextBlockParam{
+				Text: model.OmittedContentNote(part, "system messages carry text only"),
+			})
 		}
 	}
 	return blocks, nil

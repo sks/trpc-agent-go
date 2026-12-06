@@ -11,9 +11,9 @@
 package tooltrajectory
 
 import (
+	"errors"
 	"fmt"
 
-	"github.com/hashicorp/go-multierror"
 	"trpc.group/trpc-go/trpc-agent-go/evaluation/evalset"
 	criterionjson "trpc.group/trpc-go/trpc-agent-go/evaluation/metric/criterion/json"
 	"trpc.group/trpc-go/trpc-agent-go/evaluation/metric/criterion/text"
@@ -140,11 +140,12 @@ func (t *ToolTrajectoryCriterion) unorderedMatch(actual, expected []*evalset.Too
 	if err == nil {
 		return nil
 	}
+	errs := []error{err}
 	for _, left := range unmatchedLeft {
-		err = multierror.Append(err, fmt.Errorf("tool id %s with name %s mismatch",
+		errs = append(errs, fmt.Errorf("tool id %s with name %s mismatch",
 			expected[left].ID, expected[left].Name))
 	}
-	return err
+	return errors.Join(errs...)
 }
 
 // matchTool matches a single tool call and response.

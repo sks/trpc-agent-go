@@ -389,7 +389,10 @@ func Test_convertMessages(t *testing.T) {
 			validate: func(t *testing.T, messages []api.Message) {
 				assert.Equal(t, "user", messages[0].Role)
 				assert.Equal(t, 1, len(messages[0].Images))
-				assert.Equal(t, "ZmFrZSBpbWFnZSBkYXRh", string(messages[0].Images[0]))
+				assert.Equal(t, "fake image data", string(messages[0].Images[0]))
+				body, err := json.Marshal(messages[0])
+				require.NoError(t, err)
+				assert.Contains(t, string(body), `"images":["ZmFrZSBpbWFnZSBkYXRh"]`, "encoded once on the wire")
 			},
 			wantLen: 1,
 			wantErr: false,
@@ -1263,39 +1266,6 @@ func Test_convertChatResponse_WithToolCalls(t *testing.T) {
 	assert.Equal(t, "get_weather", result.Choices[0].Message.ToolCalls[0].Function.Name)
 }
 
-// Test_imageToURLOrBase64 tests image conversion.
-func Test_imageToURLOrBase64(t *testing.T) {
-	tests := []struct {
-		name  string
-		image *model.Image
-		want  string
-	}{
-		{
-			name: "with URL",
-			image: &model.Image{
-				URL: "http://example.com/image.jpg",
-			},
-			want: "",
-		},
-		{
-			name: "with data",
-			image: &model.Image{
-				Format: "png",
-				Data:   []byte("test"),
-			},
-			want: "dGVzdA==",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := imageToURLOrBase64(tt.image)
-			assert.Contains(t, result, tt.want)
-		})
-	}
-}
-
-// Test_argsToObject tests arguments conversion.
 func Test_argsToObject(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1472,4 +1442,33 @@ func TestChatRequestCallbackSynchronous(t *testing.T) {
 				"callback must not be called more than once")
 		})
 	}
+}
+
+func Test_convertMessage_ToolResultKeepsContentWithParts(t *testing.T) {
+	label := " (board)"
+	msg := model.Message{Role: model.RoleTool, Content: "Loaded board.png", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeText, Text: &label},
+		{Type: model.ContentTypeImage, Image: &model.Image{Data: []byte("png")}},
+	}}
+
+	out, err := convertMessage(msg)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Loaded board.png (board)", out.Content)
+	require.Len(t, out.Images, 1)
+	assert.Equal(t, "png", string(out.Images[0]))
+}
+
+func Test_convertMessage_UnsupportedPartsBecomeNotes(t *testing.T) {
+	msg := model.Message{Role: model.RoleUser, Content: "listen:", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		{Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.test/a.png"}},
+	}}
+
+	out, err := convertMessage(msg)
+
+	require.NoError(t, err)
+	assert.Equal(t, "listen:[audio content (wav, 1 B) omitted: Ollama accepts text and images only]"+
+		"[image content (a.png) omitted: Ollama takes images as inline bytes only]", out.Content)
+	assert.Empty(t, out.Images)
 }

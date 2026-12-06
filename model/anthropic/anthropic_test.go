@@ -720,50 +720,20 @@ func Test_convertUserMessage_OnlyTextParts(t *testing.T) {
 	assert.Equal(t, b, out.Content[1].OfText.Text)
 }
 
-func Test_convertMessages_MultimodalErrorPropagation(t *testing.T) {
-	tests := []struct {
-		name    string
-		message model.Message
-		want    string
-	}{
-		{
-			name: "system",
-			message: model.Message{
-				Role:         model.RoleSystem,
-				ContentParts: []model.ContentPart{{Type: model.ContentTypeImage}},
-			},
-			want: "system content part 0",
-		},
-		{
-			name: "assistant",
-			message: model.Message{
-				Role:         model.RoleAssistant,
-				ContentParts: []model.ContentPart{{Type: model.ContentTypeImage}},
-			},
-			want: "assistant content part 0",
-		},
-		{
-			name: "user",
-			message: model.Message{
-				Role:         model.RoleUser,
-				ContentParts: []model.ContentPart{{Type: model.ContentTypeImage}},
-			},
-			want: "convert user content part 0",
-		},
-		{
-			name: "default role",
-			message: model.Message{
-				Role:         model.Role("custom"),
-				ContentParts: []model.ContentPart{{Type: model.ContentTypeImage}},
-			},
-			want: "convert user content part 0",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, _, err := convertMessages([]model.Message{tt.message})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.want)
+func Test_convertMessages_UnsupportedPartsBecomeNotes(t *testing.T) {
+	for _, role := range []model.Role{model.RoleSystem, model.RoleAssistant, model.RoleUser, model.Role("custom")} {
+		t.Run(string(role), func(t *testing.T) {
+			message := model.Message{Role: role, ContentParts: []model.ContentPart{{Type: model.ContentTypeImage}}}
+
+			conversation, system, err := convertMessages([]model.Message{message})
+
+			require.NoError(t, err)
+			body, err := json.Marshal(struct {
+				C any
+				S any
+			}{conversation, system})
+			require.NoError(t, err)
+			assert.Contains(t, string(body), "[image content omitted")
 		})
 	}
 }
@@ -1154,7 +1124,7 @@ func Test_convertUserMessage_UnsupportedMultimodalParts(t *testing.T) {
 		{
 			name: "audio",
 			part: model.ContentPart{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte("audio"), Format: "mp3"}},
-			want: "audio content is not supported",
+			want: "this model does not accept audio",
 		},
 		{
 			name: "file id",
@@ -1189,9 +1159,12 @@ func Test_convertUserMessage_UnsupportedMultimodalParts(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := convertUserMessage(model.Message{Role: model.RoleUser, ContentParts: []model.ContentPart{tt.part}})
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tt.want)
+			out, err := convertUserMessage(model.Message{Role: model.RoleUser, ContentParts: []model.ContentPart{tt.part}})
+			require.NoError(t, err, "unsupported parts must not fail the request")
+			require.Len(t, out.Content, 1)
+			require.NotNil(t, out.Content[0].OfText)
+			assert.Contains(t, out.Content[0].OfText.Text, "omitted")
+			assert.Contains(t, out.Content[0].OfText.Text, tt.want)
 		})
 	}
 }
@@ -1203,12 +1176,12 @@ func Test_convertNonUserMessage_UnsupportedMultimodalParts(t *testing.T) {
 			URL: "https://example.com/image.png",
 		},
 	}
-	_, err := convertAssistantMessageContent(model.Message{Role: model.RoleAssistant, ContentParts: []model.ContentPart{imagePart}})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "assistant content part 0")
-	_, err = convertSystemMessageContent(model.Message{Role: model.RoleSystem, ContentParts: []model.ContentPart{imagePart}})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "system content part 0")
+	assistant, err := convertAssistantMessageContent(model.Message{Role: model.RoleAssistant, ContentParts: []model.ContentPart{imagePart}})
+	require.NoError(t, err)
+	assert.Equal(t, "[image content (image.png) omitted: assistant messages carry text only]", assistant.Content[0].OfText.Text)
+	system, err := convertSystemMessageContent(model.Message{Role: model.RoleSystem, ContentParts: []model.ContentPart{imagePart}})
+	require.NoError(t, err)
+	assert.Equal(t, "[image content (image.png) omitted: system messages carry text only]", system[0].Text)
 }
 
 func Test_convertSystemMessageContent_OnlyParts(t *testing.T) {
@@ -4170,4 +4143,61 @@ func TestChatRequestCallbackSynchronous(t *testing.T) {
 				"callback must not be called more than once")
 		})
 	}
+}
+
+func Test_convertMessages_ToolResultWithImage(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	msgs := []model.Message{
+		model.NewUserMessage("look"),
+		{Role: model.RoleTool, ToolID: "t1", ContentParts: []model.ContentPart{
+			{Type: model.ContentTypeText, Text: ptrString("Loaded board.png")},
+			{Type: model.ContentTypeImage, Image: &model.Image{Data: png, Format: "png"}},
+			{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		}},
+		{Role: model.RoleTool, ToolID: "t2", Content: "plain"},
+	}
+
+	conv, _, err := convertMessages(msgs)
+	require.NoError(t, err)
+	require.Len(t, conv, 2)
+	require.Len(t, conv[1].Content, 2, "both tool results merge into one user message")
+
+	first := conv[1].Content[0].OfToolResult
+	require.NotNil(t, first)
+	assert.Equal(t, "t1", first.ToolUseID)
+	require.Len(t, first.Content, 3)
+	assert.Equal(t, "Loaded board.png", first.Content[0].OfText.Text)
+	require.NotNil(t, first.Content[1].OfImage, "image stays inside the tool_result block")
+	assert.Contains(t, first.Content[2].OfText.Text, "this model does not accept audio")
+
+	second := conv[1].Content[1].OfToolResult
+	require.NotNil(t, second)
+	assert.Equal(t, "plain", second.Content[0].OfText.Text)
+
+	body, err := json.Marshal(conv[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"type":"image"`)
+}
+
+func Test_convertToolResultMessage_KeepsTextContentBeforeParts(t *testing.T) {
+	msg := model.Message{Role: model.RoleTool, ToolID: "t1", Content: "summary", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.com/a.png"}},
+	}}
+
+	out, err := convertToolResultMessage(msg)
+	require.NoError(t, err)
+	block := out.Content[0].OfToolResult
+	require.Len(t, block.Content, 2)
+	assert.Equal(t, "summary", block.Content[0].OfText.Text)
+	assert.NotNil(t, block.Content[1].OfImage)
+}
+
+func Test_convertToolResultMessage_BrokenImageBecomesNote(t *testing.T) {
+	msg := model.Message{Role: model.RoleTool, ToolID: "t1", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{}},
+	}}
+
+	out, err := convertToolResultMessage(msg)
+	require.NoError(t, err)
+	assert.Equal(t, "[image content omitted: image data is empty]", out.Content[0].OfToolResult.Content[0].OfText.Text)
 }

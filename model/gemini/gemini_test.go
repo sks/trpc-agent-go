@@ -2351,3 +2351,51 @@ func TestWithTokenTailoring_PreservesOriginalOnEmptyResult(t *testing.T) {
 	m.applyTokenTailoring(context.Background(), req)
 	require.Equal(t, original, req.Messages)
 }
+
+func TestModel_convertMessageContent_ToolResultMedia(t *testing.T) {
+	label := " (board)"
+	message := model.Message{
+		Role:     model.RoleTool,
+		ToolName: "view_image",
+		Content:  "Loaded board.png",
+		ContentParts: []model.ContentPart{
+			{Type: model.ContentTypeText, Text: &label},
+			{Type: model.ContentTypeImage, Image: &model.Image{Data: []byte("png-bytes"), Format: "png"}},
+			{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte("wav-bytes"), Format: "wav"}},
+		},
+	}
+
+	t.Run("Gemini 3 nests media in the function response", func(t *testing.T) {
+		contents := (&Model{name: "models/gemini-3-pro-preview"}).convertMessageContent(message)
+
+		require.Len(t, contents, 1)
+		require.Len(t, contents[0].Parts, 1)
+		response := contents[0].Parts[0].FunctionResponse
+		require.NotNil(t, response)
+		assert.Equal(t, "view_image", response.Name)
+		assert.Equal(t, map[string]any{"output": "Loaded board.png (board)"}, response.Response)
+		require.Len(t, response.Parts, 2)
+		assert.Equal(t, "image/png", response.Parts[0].InlineData.MIMEType)
+		assert.Equal(t, []byte("png-bytes"), response.Parts[0].InlineData.Data)
+		assert.Equal(t, "audio/wav", response.Parts[1].InlineData.MIMEType)
+	})
+
+	t.Run("earlier models get media as sibling parts", func(t *testing.T) {
+		contents := (&Model{name: "gemini-2.5-flash"}).convertMessageContent(message)
+
+		require.Len(t, contents, 1)
+		parts := contents[0].Parts
+		require.Len(t, parts, 3)
+		require.NotNil(t, parts[0].FunctionResponse)
+		assert.Empty(t, parts[0].FunctionResponse.Parts)
+		assert.Equal(t, "image/png", parts[1].InlineData.MIMEType)
+		assert.Equal(t, "audio/wav", parts[2].InlineData.MIMEType)
+	})
+
+	t.Run("text-only results are unchanged", func(t *testing.T) {
+		contents := (&Model{name: "gemini-3-pro"}).convertMessageContent(model.Message{Role: model.RoleTool, ToolName: "t", Content: "ok"})
+
+		require.Len(t, contents[0].Parts, 1)
+		assert.Empty(t, contents[0].Parts[0].FunctionResponse.Parts)
+	})
+}

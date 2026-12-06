@@ -338,32 +338,30 @@ func TestContentPartsMapToInputContent(t *testing.T) {
 	require.Len(t, input, 1)
 	requireJSONField(t, string(encoded), input[0].(map[string]any)["content"])
 
-	srv, calls := rejectingServer(t)
-	m := New("gpt-5", WithAPIKey("test"), WithBaseURL(srv.URL))
 	for _, tc := range []struct {
 		name string
 		part model.ContentPart
 		want string
 	}{
-		{name: "nil image", part: model.ContentPart{Type: model.ContentTypeImage}, want: "image content part is empty"},
+		{name: "nil image", part: model.ContentPart{Type: model.ContentTypeImage}, want: "[image content omitted: image content part is empty]"},
 		{name: "empty image", part: model.ContentPart{Type: model.ContentTypeImage, Image: &model.Image{Detail: "low"}},
-			want: "image content part has no url or data"},
-		{name: "nil file", part: model.ContentPart{Type: model.ContentTypeFile}, want: "file content part is empty"},
+			want: "[image content omitted: image content part has no url or data]"},
+		{name: "nil file", part: model.ContentPart{Type: model.ContentTypeFile}, want: "[file content omitted: file content part is empty]"},
 		{name: "empty file", part: model.ContentPart{Type: model.ContentTypeFile, File: &model.File{Name: "a.txt"}},
-			want: "file content part has no file_id, url, or data"},
-		{name: "audio", part: model.ContentPart{Type: model.ContentTypeAudio},
-			want: fmt.Sprintf("%s content parts are not supported", model.ContentTypeAudio)},
-		{name: "unknown", part: model.ContentPart{Type: "hologram"}, want: `unsupported content part type "hologram"`},
+			want: "[file content (a.txt) omitted: file content part has no file_id, url, or data]"},
+		{name: "audio", part: model.ContentPart{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+			want: "[audio content (wav, 1 B) omitted: this model does not accept audio]"},
+		{name: "unknown", part: model.ContentPart{Type: "hologram"}, want: `[hologram content omitted: unsupported content part type "hologram"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := m.GenerateContent(context.Background(), &model.Request{Messages: []model.Message{{
+			got := captureRequest(t, &model.Request{Messages: []model.Message{{
 				Role:         model.RoleUser,
 				ContentParts: []model.ContentPart{tc.part},
 			}}})
-			require.ErrorContains(t, err, tc.want)
+			content := got.body["input"].([]any)[0].(map[string]any)["content"].([]any)
+			require.Equal(t, map[string]any{"type": "input_text", "text": tc.want}, content[0])
 		})
 	}
-	require.Zero(t, calls.Load())
 }
 
 func TestLegacyToolCallReplaysEmptyArgumentsAsObject(t *testing.T) {

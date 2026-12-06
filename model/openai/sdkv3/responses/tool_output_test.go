@@ -142,9 +142,7 @@ func TestToolOutputTextWireCompatibility(t *testing.T) {
 	}
 }
 
-func TestInvalidImageToolOutputFailsBeforeHTTP(t *testing.T) {
-	srv, calls := rejectingServer(t)
-	m := New("gpt-5", WithAPIKey("test"), WithBaseURL(srv.URL))
+func TestBrokenToolOutputPartsBecomeNotes(t *testing.T) {
 	image := model.ContentPart{
 		Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.test/image.png"},
 	}
@@ -159,28 +157,21 @@ func TestInvalidImageToolOutputFailsBeforeHTTP(t *testing.T) {
 			parts: []model.ContentPart{{Type: model.ContentTypeImage, Image: &model.Image{URL: " ", Data: []byte{}}}},
 			want:  "image content part has no url or data",
 		},
-		{name: "file", parts: []model.ContentPart{image, {Type: model.ContentTypeFile}}, want: "got file"},
-		{name: "audio", parts: []model.ContentPart{image, {Type: model.ContentTypeAudio}}, want: "got audio"},
-		{name: "video", parts: []model.ContentPart{image, {Type: model.ContentTypeVideo}}, want: "got video"},
-		{name: "unknown before image", parts: []model.ContentPart{{Type: "hologram"}, image}, want: "got hologram"},
-		{
-			name:  "legacy unsupported type",
-			parts: []model.ContentPart{{Type: model.ContentTypeFile}},
-			want:  "tool messages only support text content, got file",
-		},
+		{name: "nil file", parts: []model.ContentPart{image, {Type: model.ContentTypeFile}}, want: "file content part is empty"},
+		{name: "unknown before image", parts: []model.ContentPart{{Type: "hologram"}, image}, want: "do not support hologram"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := model.NewToolMessage("call_image", "read_image", "description")
 			msg.ContentParts = tc.parts
-			ch, err := m.GenerateContent(context.Background(), &model.Request{
-				Messages: []model.Message{imageToolCall(), msg},
-			})
-			require.ErrorContains(t, err, tc.want)
-			require.ErrorContains(t, err, `tool result "call_image"`)
-			require.Nil(t, ch)
+
+			got := captureRequest(t, &model.Request{Messages: []model.Message{imageToolCall(), msg}})
+
+			encoded, err := json.Marshal(got.body["input"])
+			require.NoError(t, err)
+			require.Contains(t, string(encoded), tc.want)
+			require.Contains(t, string(encoded), "omitted")
 		})
 	}
-	require.Zero(t, calls.Load(), "invalid output must fail before any provider request")
 }
 
 func TestImageToolOutputRetainsCallValidation(t *testing.T) {
@@ -208,4 +199,26 @@ func TestImageToolOutputRetainsCallValidation(t *testing.T) {
 		})
 	}
 	require.Zero(t, calls.Load())
+}
+
+func TestToolOutputSendsFilesAndNotesUnsupportedMedia(t *testing.T) {
+	msg := model.NewToolMessage("call_image", "read_image", "")
+	msg.ContentParts = []model.ContentPart{
+		{Type: model.ContentTypeFile, File: &model.File{Name: "report.pdf", MimeType: "application/pdf", Data: []byte("%PDF")}},
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		{Type: model.ContentTypeVideo},
+	}
+
+	got := captureRequest(t, &model.Request{Messages: []model.Message{imageToolCall(), msg}})
+
+	items := got.body["input"].([]any)
+	require.Len(t, items, 2)
+	output := items[1].(map[string]any)["output"].([]any)
+	require.Len(t, output, 3)
+	require.Equal(t, map[string]any{
+		"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERg==",
+	}, output[0])
+	require.Equal(t, "input_text", output[1].(map[string]any)["type"])
+	require.Contains(t, output[1].(map[string]any)["text"], "tool results cannot carry audio")
+	require.Contains(t, output[2].(map[string]any)["text"], "tool results cannot carry video")
 }
