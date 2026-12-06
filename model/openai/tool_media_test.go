@@ -82,3 +82,21 @@ func TestConvertMessages_TextOnlyToolResultsUnchanged(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, "head-tail", out[0].OfTool.Content.OfString.Value)
 }
+
+func TestConvertMessages_UnsendableUserMediaBecomesNotes(t *testing.T) {
+	m := New("gpt-4o", WithAPIKey("test-key"))
+	msg := model.NewUserMessage("here:")
+	msg.ContentParts = []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{}},
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "flac"}},
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "audio/mpeg"}},
+	}
+
+	out := m.convertMessages([]model.Message{msg})
+
+	parts := out[0].OfUser.Content.OfArrayOfContentParts
+	require.Len(t, parts, 4)
+	assert.Equal(t, "[image content omitted: image has no data or URL]", parts[1].OfText.Text)
+	assert.Equal(t, "[audio content (flac, 1 B) omitted: Chat Completions accepts wav or mp3 audio only]", parts[2].OfText.Text)
+	assert.Equal(t, "mp3", parts[3].OfInputAudio.InputAudio.Format)
+}

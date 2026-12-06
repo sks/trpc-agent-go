@@ -579,7 +579,19 @@ func convertContentParts(msg model.Message) (responses.ResponseInputMessageConte
 	return parts, nil
 }
 
+// convertContentPart converts one message content part. A part the Responses
+// API cannot take (audio, video, an unknown type, or an empty payload) becomes
+// an input_text note instead of failing the request.
 func convertContentPart(part model.ContentPart) (*responses.ResponseInputContentUnionParam, error) {
+	converted, err := convertSupportedContentPart(part)
+	if err != nil {
+		note := responses.ResponseInputContentParamOfInputText(model.OmittedContentNote(part, strings.TrimPrefix(err.Error(), "openai/responses: ")))
+		return &note, nil
+	}
+	return converted, nil
+}
+
+func convertSupportedContentPart(part model.ContentPart) (*responses.ResponseInputContentUnionParam, error) {
 	switch part.Type {
 	case model.ContentTypeText:
 		if part.Text == nil {
@@ -600,7 +612,7 @@ func convertContentPart(part model.ContentPart) (*responses.ResponseInputContent
 		}
 		return &p, nil
 	case model.ContentTypeAudio, model.ContentTypeVideo:
-		return nil, fmt.Errorf("openai/responses: %s content parts are not supported", part.Type)
+		return nil, fmt.Errorf("this model does not accept %s", part.Type)
 	default:
 		if part.Type == "" {
 			return nil, nil
@@ -699,7 +711,9 @@ func convertToolOutput(msg model.Message) (responses.ResponseInputItemFunctionCa
 	for _, part := range msg.ContentParts {
 		item, ok, err := convertToolOutputPart(part)
 		if err != nil {
-			return output, err
+			item, ok = responses.ResponseFunctionCallOutputItemParamOfInputText(
+				model.OmittedContentNote(part, strings.TrimPrefix(err.Error(), "openai/responses: ")),
+			), true
 		}
 		if ok {
 			parts = append(parts, item)
@@ -756,8 +770,7 @@ func convertToolOutputPart(part model.ContentPart) (responses.ResponseFunctionCa
 			},
 		}, true, nil
 	case model.ContentTypeAudio, model.ContentTypeVideo:
-		note := fmt.Sprintf("[%s content omitted: this model does not accept %s in tool results]", part.Type, part.Type)
-		return responses.ResponseFunctionCallOutputItemParamOfInputText(note), true, nil
+		return responses.ResponseFunctionCallOutputItemUnionParam{}, false, fmt.Errorf("tool results cannot carry %s", part.Type)
 	case "":
 		return responses.ResponseFunctionCallOutputItemUnionParam{}, false, nil
 	}

@@ -224,6 +224,13 @@ func (m *Model) convertProviderHistory(messages []model.Message) ([]*genai.Conte
 				if emptyHistoryPart(part) {
 					continue
 				}
+				if part.Type != model.ContentTypeText || part.Text == nil {
+					// Replayed history keeps only the function response text, so
+					// media from an earlier tool result is described, not dropped
+					// and not a reason to fail the request.
+					value.WriteString(model.OmittedContentNote(part, "not replayed from history"))
+					continue
+				}
 				if err := validateHistoryPart(result.Role, part); err != nil {
 					return nil, fmt.Errorf("gemini history message %d: %w", i, err)
 				}

@@ -299,18 +299,19 @@ func TestResponsesHistoryRejectsLossyNumbersBeforeHTTP(t *testing.T) {
 	}
 }
 
-func TestResponsesHistoryRejectsUnsupportedToolContentAfterTailoring(t *testing.T) {
+func TestResponsesHistoryDescribesToolMediaInsteadOfFailing(t *testing.T) {
 	call := responsesHistoryMessage(`[{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{}"}]`, "", historyCall("c1", "lookup", `{}`))
 	tailoredCall := model.Message{Role: model.RoleAssistant, ToolCalls: call.ToolCalls}
 	tailoredResult := model.NewToolMessage("c1", "lookup", "result")
 	tailoredResult.ContentParts = []model.ContentPart{{Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.test/image.png"}}}
-	m := &Model{
-		enableTokenTailoring: true,
-		maxInputTokens:       100,
-		tailoringStrategy:    overflowTailoringStrategy{tailored: []model.Message{tailoredCall, tailoredResult}},
-	}
-	_, err := m.GenerateContent(context.Background(), &model.Request{Messages: []model.Message{call, model.NewToolMessage("c1", "lookup", "result")}})
-	require.ErrorContains(t, err, "tool result content type")
+
+	contents, err := (&Model{}).convertProviderHistory([]model.Message{tailoredCall, tailoredResult})
+
+	require.NoError(t, err)
+	require.Len(t, contents, 2)
+	response := contents[1].Parts[0].FunctionResponse
+	require.NotNil(t, response)
+	require.Contains(t, fmt.Sprint(response.Response), "[image content (image.png) omitted: not replayed from history]")
 }
 
 func TestResponsesHistorySendsMediaInOrder(t *testing.T) {

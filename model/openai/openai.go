@@ -1687,6 +1687,9 @@ func (m *Model) convertContentPart(part model.ContentPart) *openai.ChatCompletio
 			}
 		}
 	case model.ContentTypeImage:
+		if part.Image != nil && part.Image.URL == "" && len(part.Image.Data) == 0 {
+			return omittedContentPart(part, "image has no data or URL")
+		}
 		if part.Image != nil {
 			return &openai.ChatCompletionContentPartUnionParam{
 				OfImageURL: &openai.ChatCompletionContentPartImageParam{
@@ -1699,12 +1702,15 @@ func (m *Model) convertContentPart(part model.ContentPart) *openai.ChatCompletio
 			}
 		}
 	case model.ContentTypeAudio:
+		if part.Audio != nil && part.Audio.URL == "" && len(part.Audio.Data) > 0 && !chatAudioFormat(part.Audio.Format) {
+			return omittedContentPart(part, "Chat Completions accepts wav or mp3 audio only")
+		}
 		if part.Audio != nil && part.Audio.URL == "" && len(part.Audio.Data) > 0 {
 			return &openai.ChatCompletionContentPartUnionParam{
 				OfInputAudio: &openai.ChatCompletionContentPartInputAudioParam{
 					InputAudio: openai.ChatCompletionContentPartInputAudioInputAudioParam{
 						Data:   audioToBase64(part.Audio),
-						Format: part.Audio.Format,
+						Format: chatAudioFormatName(part.Audio.Format),
 					},
 				},
 			}
@@ -3626,6 +3632,32 @@ func normalizeEmbeddedErrorCode(raw json.RawMessage) string {
 	var n json.Number
 	if err := json.Unmarshal(raw, &n); err == nil {
 		return n.String()
+	}
+	return ""
+}
+
+// omittedContentPart returns a text part standing in for a part the provider
+// would reject, so the request succeeds and the model knows what was sent.
+func omittedContentPart(part model.ContentPart, reason string) *openai.ChatCompletionContentPartUnionParam {
+	return &openai.ChatCompletionContentPartUnionParam{
+		OfText: &openai.ChatCompletionContentPartTextParam{Text: model.OmittedContentNote(part, reason)},
+	}
+}
+
+// chatAudioFormat reports whether Chat Completions input_audio accepts the
+// format: the API defines wav and mp3 only.
+func chatAudioFormat(format string) bool {
+	return chatAudioFormatName(format) != ""
+}
+
+// chatAudioFormatName maps a format or MIME type to the input_audio format
+// name ("wav" or "mp3"), or "" when the API does not accept it.
+func chatAudioFormatName(format string) string {
+	switch strings.ToLower(strings.TrimPrefix(strings.TrimSpace(format), "audio/")) {
+	case "wav", "x-wav", "wave":
+		return "wav"
+	case "mp3", "mpeg":
+		return "mp3"
 	}
 	return ""
 }

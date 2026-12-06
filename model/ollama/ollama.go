@@ -741,8 +741,14 @@ func convertMessage(msg model.Message) (api.Message, error) {
 		case model.ContentTypeImage:
 			if part.Image != nil && len(part.Image.Data) > 0 {
 				images = append(images, api.ImageData(part.Image.Data))
+				continue
 			}
+			content += model.OmittedContentNote(part, "Ollama takes images as inline bytes only")
+		case "":
 		default:
+			// Ollama messages carry text and images only; describe anything
+			// else so the model knows it was sent.
+			content += model.OmittedContentNote(part, "Ollama accepts text and images only")
 		}
 	}
 	oMsg.Content = content

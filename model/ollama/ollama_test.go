@@ -1458,3 +1458,17 @@ func Test_convertMessage_ToolResultKeepsContentWithParts(t *testing.T) {
 	require.Len(t, out.Images, 1)
 	assert.Equal(t, "png", string(out.Images[0]))
 }
+
+func Test_convertMessage_UnsupportedPartsBecomeNotes(t *testing.T) {
+	msg := model.Message{Role: model.RoleUser, Content: "listen:", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		{Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.test/a.png"}},
+	}}
+
+	out, err := convertMessage(msg)
+
+	require.NoError(t, err)
+	assert.Equal(t, "listen:[audio content (wav, 1 B) omitted: Ollama accepts text and images only]"+
+		"[image content (a.png) omitted: Ollama takes images as inline bytes only]", out.Content)
+	assert.Empty(t, out.Images)
+}
