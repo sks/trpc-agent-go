@@ -159,15 +159,13 @@ func TestInvalidImageToolOutputFailsBeforeHTTP(t *testing.T) {
 			parts: []model.ContentPart{{Type: model.ContentTypeImage, Image: &model.Image{URL: " ", Data: []byte{}}}},
 			want:  "image content part has no url or data",
 		},
-		{name: "file", parts: []model.ContentPart{image, {Type: model.ContentTypeFile}}, want: "got file"},
-		{name: "audio", parts: []model.ContentPart{image, {Type: model.ContentTypeAudio}}, want: "got audio"},
-		{name: "video", parts: []model.ContentPart{image, {Type: model.ContentTypeVideo}}, want: "got video"},
-		{name: "unknown before image", parts: []model.ContentPart{{Type: "hologram"}, image}, want: "got hologram"},
+		{name: "nil file", parts: []model.ContentPart{image, {Type: model.ContentTypeFile}}, want: "file content part is empty"},
 		{
-			name:  "legacy unsupported type",
-			parts: []model.ContentPart{{Type: model.ContentTypeFile}},
-			want:  "tool messages only support text content, got file",
+			name:  "empty file",
+			parts: []model.ContentPart{{Type: model.ContentTypeFile, File: &model.File{Name: "a.pdf"}}},
+			want:  "file content part has no file_id, url, or data",
 		},
+		{name: "unknown before image", parts: []model.ContentPart{{Type: "hologram"}, image}, want: "do not support hologram"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := model.NewToolMessage("call_image", "read_image", "description")
@@ -208,4 +206,26 @@ func TestImageToolOutputRetainsCallValidation(t *testing.T) {
 		})
 	}
 	require.Zero(t, calls.Load())
+}
+
+func TestToolOutputSendsFilesAndNotesUnsupportedMedia(t *testing.T) {
+	msg := model.NewToolMessage("call_image", "read_image", "")
+	msg.ContentParts = []model.ContentPart{
+		{Type: model.ContentTypeFile, File: &model.File{Name: "report.pdf", MimeType: "application/pdf", Data: []byte("%PDF")}},
+		{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		{Type: model.ContentTypeVideo},
+	}
+
+	got := captureRequest(t, &model.Request{Messages: []model.Message{imageToolCall(), msg}})
+
+	items := got.body["input"].([]any)
+	require.Len(t, items, 2)
+	output := items[1].(map[string]any)["output"].([]any)
+	require.Len(t, output, 3)
+	require.Equal(t, map[string]any{
+		"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,JVBERg==",
+	}, output[0])
+	require.Equal(t, "input_text", output[1].(map[string]any)["type"])
+	require.Contains(t, output[1].(map[string]any)["text"], "audio content omitted")
+	require.Contains(t, output[2].(map[string]any)["text"], "video content omitted")
 }

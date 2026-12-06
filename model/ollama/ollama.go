@@ -12,7 +12,6 @@ package ollama
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -727,7 +726,11 @@ func convertMessage(msg model.Message) (api.Message, error) {
 		return oMsg, nil
 	}
 
-	var content string
+	// Content comes first, then text parts, so a structured tool result
+	// (model.ToolResultContent) keeps its text. Images are raw bytes:
+	// api.ImageData is base64-encoded when the request is marshalled, so
+	// encoding here would send the image encoded twice.
+	content := msg.Content
 	var images []api.ImageData
 	for _, part := range msg.ContentParts {
 		switch part.Type {
@@ -736,8 +739,8 @@ func convertMessage(msg model.Message) (api.Message, error) {
 				content += *part.Text
 			}
 		case model.ContentTypeImage:
-			if part.Image != nil && part.Image.Data != nil {
-				images = append(images, []byte(imageToURLOrBase64(part.Image)))
+			if part.Image != nil && len(part.Image.Data) > 0 {
+				images = append(images, api.ImageData(part.Image.Data))
 			}
 		default:
 		}
@@ -796,13 +799,6 @@ func buildToolDescription(declaration *tool.Declaration) string {
 	}
 	desc += "Output schema: " + string(schemaJSON)
 	return desc
-}
-
-func imageToURLOrBase64(image *model.Image) string {
-	if len(image.Data) == 0 {
-		return ""
-	}
-	return base64.StdEncoding.EncodeToString(image.Data)
 }
 
 func argsToObject(args []byte) (map[string]any, error) {

@@ -876,13 +876,7 @@ func (m *Model) convertMessageContent(
 	// by name and position in the contents array; no explicit ID is required.
 	// See: https://cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling
 	if msg.Role == model.RoleTool {
-		part := &genai.Part{
-			FunctionResponse: &genai.FunctionResponse{
-				Name:     msg.ToolName,
-				Response: encodeToolResult(msg.Content),
-			},
-		}
-		return []*genai.Content{genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser)}
+		return []*genai.Content{genai.NewContentFromParts(m.toolResultParts(msg), genai.RoleUser)}
 	}
 	parts := make([]*genai.Part, 0, 1+len(msg.ContentParts)+len(msg.ToolCalls))
 	role := genai.RoleUser
@@ -1149,4 +1143,66 @@ func mediaMIMEType(format, mediaType string) string {
 		return "image/jpeg"
 	}
 	return mediaType + "/" + format
+}
+
+// toolResultParts converts a tool result into Gemini parts. Text, including
+// the text parts of a structured result (model.ToolResultContent), becomes the
+// FunctionResponse payload. Media parts (image, audio, video, file bytes) are
+// sent where the model can see them: inside the FunctionResponse on models
+// that accept multimodal function responses, and otherwise as inline parts
+// right after the FunctionResponse in the same user turn. Without this, an
+// image a tool returned would never reach the model.
+func (m *Model) toolResultParts(msg model.Message) []*genai.Part {
+	var text strings.Builder
+	text.WriteString(msg.Content)
+	var media []*genai.Part
+	for _, part := range msg.ContentParts {
+		converted := m.convertContentPart(part)
+		if converted == nil {
+			continue
+		}
+		if converted.InlineData == nil && converted.FileData == nil {
+			text.WriteString(converted.Text)
+			continue
+		}
+		media = append(media, converted)
+	}
+	response := &genai.FunctionResponse{
+		Name:     msg.ToolName,
+		Response: encodeToolResult(text.String()),
+	}
+	parts := []*genai.Part{{FunctionResponse: response}}
+	if !m.multimodalFunctionResponses() {
+		return append(parts, media...)
+	}
+	for _, part := range media {
+		response.Parts = append(response.Parts, functionResponsePart(part))
+	}
+	return parts
+}
+
+// multimodalFunctionResponses reports whether the model accepts media inside
+// a FunctionResponse. Gemini 3 models do; earlier ones take media only as
+// ordinary parts.
+func (m *Model) multimodalFunctionResponses() bool {
+	name := strings.ToLower(m.name)
+	name = name[strings.LastIndex(name, "/")+1:]
+	return strings.HasPrefix(name, "gemini-3")
+}
+
+// functionResponsePart moves an inline or URI media part into the
+// FunctionResponse part form.
+func functionResponsePart(part *genai.Part) *genai.FunctionResponsePart {
+	if part.InlineData != nil {
+		return &genai.FunctionResponsePart{InlineData: &genai.FunctionResponseBlob{
+			MIMEType:    part.InlineData.MIMEType,
+			Data:        part.InlineData.Data,
+			DisplayName: part.InlineData.DisplayName,
+		}}
+	}
+	return &genai.FunctionResponsePart{FileData: &genai.FunctionResponseFileData{
+		FileURI:     part.FileData.FileURI,
+		MIMEType:    part.FileData.MIMEType,
+		DisplayName: part.FileData.DisplayName,
+	}}
 }

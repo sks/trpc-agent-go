@@ -1178,25 +1178,22 @@ func (m *Model) shouldBackfillReasoningContent(
 }
 
 // convertMessages converts our Message format to OpenAI's format.
+//
+// Chat Completions tool messages carry text only, so media parts of a
+// structured tool result (model.ToolResultContent) are sent in a user message
+// placed right after the run of tool messages; see toolMediaMessage.
 func (m *Model) convertMessages(messages []model.Message) []openai.ChatCompletionMessageParamUnion {
-	result := make([]openai.ChatCompletionMessageParamUnion, len(messages))
+	result := make([]openai.ChatCompletionMessageParamUnion, 0, len(messages))
+	var pendingMedia []model.Message
 
-	for i, msg := range messages {
+	for j, msg := range messages {
+		var converted openai.ChatCompletionMessageParamUnion
 		toUserMessage := func() openai.ChatCompletionMessageParamUnion {
-			content, extraFields := m.convertUserMessageContent(msg)
-			userMessage := &openai.ChatCompletionUserMessageParam{
-				Content: content,
-			}
-			if m.variantConfig.skipFileTypeInContent {
-				userMessage.SetExtraFields(extraFields)
-			}
-			return openai.ChatCompletionMessageParamUnion{
-				OfUser: userMessage,
-			}
+			return m.userMessageParam(msg)
 		}
 		switch msg.Role {
 		case model.RoleSystem:
-			result[i] = openai.ChatCompletionMessageParamUnion{
+			converted = openai.ChatCompletionMessageParamUnion{
 				OfSystem: &openai.ChatCompletionSystemMessageParam{
 					Content: m.convertSystemMessageContent(msg),
 				},
@@ -1214,26 +1211,96 @@ func (m *Model) convertMessages(messages []model.Message) []openai.ChatCompletio
 					model.ReasoningContentKey: msg.ReasoningContent,
 				})
 			}
-			result[i] = openai.ChatCompletionMessageParamUnion{
+			converted = openai.ChatCompletionMessageParamUnion{
 				OfAssistant: assistantMsg,
 			}
 		case model.RoleTool:
-			result[i] = openai.ChatCompletionMessageParamUnion{
+			converted = openai.ChatCompletionMessageParamUnion{
 				OfTool: &openai.ChatCompletionToolMessageParam{
 					Content: openai.ChatCompletionToolMessageParamContentUnion{
-						OfString: openai.String(msg.Content),
+						OfString: openai.String(toolMessageText(msg)),
 					},
 					ToolCallID: msg.ToolID,
 				},
 			}
+			if hasToolMedia(msg) {
+				pendingMedia = append(pendingMedia, msg)
+			}
 		case model.RoleUser:
-			result[i] = toUserMessage()
+			converted = toUserMessage()
 		default: // Default to user message if role is unknown.
-			result[i] = toUserMessage()
+			converted = toUserMessage()
 		}
+		result = append(result, converted)
+		if len(pendingMedia) == 0 || (j+1 < len(messages) && messages[j+1].Role == model.RoleTool) {
+			continue
+		}
+		result = append(result, m.userMessageParam(toolMediaMessage(pendingMedia)))
+		pendingMedia = nil
 	}
 
 	return result
+}
+
+// userMessageParam converts msg into a Chat Completions user message.
+func (m *Model) userMessageParam(msg model.Message) openai.ChatCompletionMessageParamUnion {
+	content, extraFields := m.convertUserMessageContent(msg)
+	userMessage := &openai.ChatCompletionUserMessageParam{
+		Content: content,
+	}
+	if m.variantConfig.skipFileTypeInContent {
+		userMessage.SetExtraFields(extraFields)
+	}
+	return openai.ChatCompletionMessageParamUnion{
+		OfUser: userMessage,
+	}
+}
+
+// toolMessageText joins a tool message's Content with its text parts, the
+// only part type a Chat Completions tool message can carry.
+func toolMessageText(msg model.Message) string {
+	var b strings.Builder
+	b.WriteString(msg.Content)
+	for _, part := range msg.ContentParts {
+		if part.Type == model.ContentTypeText && part.Text != nil {
+			b.WriteString(*part.Text)
+		}
+	}
+	return b.String()
+}
+
+// hasToolMedia reports whether a tool message carries non-text parts.
+func hasToolMedia(msg model.Message) bool {
+	for _, part := range msg.ContentParts {
+		if part.Type != model.ContentTypeText && part.Type != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// toolMediaMessage builds the user message that carries the media parts of
+// tool results. Chat Completions accepts images, audio and files only in user
+// messages, so without it an image a tool returned would never reach the
+// model. Each tool result's media is introduced by a line naming the call it
+// came from, and the message sits right after the tool messages so the
+// assistant/tool pairing the API checks is unchanged.
+func toolMediaMessage(results []model.Message) model.Message {
+	msg := model.Message{Role: model.RoleUser}
+	for _, result := range results {
+		label := fmt.Sprintf("Content returned by tool call %s", result.ToolID)
+		if result.ToolName != "" {
+			label += " (" + result.ToolName + ")"
+		}
+		label += ":"
+		msg.ContentParts = append(msg.ContentParts, model.ContentPart{Type: model.ContentTypeText, Text: &label})
+		for _, part := range result.ContentParts {
+			if part.Type != model.ContentTypeText && part.Type != "" {
+				msg.ContentParts = append(msg.ContentParts, part)
+			}
+		}
+	}
+	return msg
 }
 
 // convertSystemMessageContent converts message content to system message content union.

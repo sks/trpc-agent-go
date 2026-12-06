@@ -4171,3 +4171,59 @@ func TestChatRequestCallbackSynchronous(t *testing.T) {
 		})
 	}
 }
+
+func Test_convertMessages_ToolResultWithImage(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	msgs := []model.Message{
+		model.NewUserMessage("look"),
+		{Role: model.RoleTool, ToolID: "t1", ContentParts: []model.ContentPart{
+			{Type: model.ContentTypeText, Text: ptrString("Loaded board.png")},
+			{Type: model.ContentTypeImage, Image: &model.Image{Data: png, Format: "png"}},
+			{Type: model.ContentTypeAudio, Audio: &model.Audio{Data: []byte{1}, Format: "wav"}},
+		}},
+		{Role: model.RoleTool, ToolID: "t2", Content: "plain"},
+	}
+
+	conv, _, err := convertMessages(msgs)
+	require.NoError(t, err)
+	require.Len(t, conv, 2)
+	require.Len(t, conv[1].Content, 2, "both tool results merge into one user message")
+
+	first := conv[1].Content[0].OfToolResult
+	require.NotNil(t, first)
+	assert.Equal(t, "t1", first.ToolUseID)
+	require.Len(t, first.Content, 3)
+	assert.Equal(t, "Loaded board.png", first.Content[0].OfText.Text)
+	require.NotNil(t, first.Content[1].OfImage, "image stays inside the tool_result block")
+	assert.Contains(t, first.Content[2].OfText.Text, "audio content omitted")
+
+	second := conv[1].Content[1].OfToolResult
+	require.NotNil(t, second)
+	assert.Equal(t, "plain", second.Content[0].OfText.Text)
+
+	body, err := json.Marshal(conv[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"type":"image"`)
+}
+
+func Test_convertToolResultMessage_KeepsTextContentBeforeParts(t *testing.T) {
+	msg := model.Message{Role: model.RoleTool, ToolID: "t1", Content: "summary", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{URL: "https://example.com/a.png"}},
+	}}
+
+	out, err := convertToolResultMessage(msg)
+	require.NoError(t, err)
+	block := out.Content[0].OfToolResult
+	require.Len(t, block.Content, 2)
+	assert.Equal(t, "summary", block.Content[0].OfText.Text)
+	assert.NotNil(t, block.Content[1].OfImage)
+}
+
+func Test_convertToolResultMessage_RejectsBrokenImage(t *testing.T) {
+	msg := model.Message{Role: model.RoleTool, ToolID: "t1", ContentParts: []model.ContentPart{
+		{Type: model.ContentTypeImage, Image: &model.Image{}},
+	}}
+
+	_, err := convertToolResultMessage(msg)
+	assert.ErrorContains(t, err, "image data is empty")
+}

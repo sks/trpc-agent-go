@@ -683,14 +683,7 @@ func imageToURLOrBase64(image *model.Image) string {
 // is ordinary tool text, even when it resembles a provider content array.
 func convertToolOutput(msg model.Message) (responses.ResponseInputItemFunctionCallOutputOutputUnionParam, error) {
 	var output responses.ResponseInputItemFunctionCallOutputOutputUnionParam
-	hasImage := false
-	for _, part := range msg.ContentParts {
-		if part.Type == model.ContentTypeImage {
-			hasImage = true
-			break
-		}
-	}
-	if !hasImage {
+	if !hasNonTextPart(msg) {
 		text, err := messageText(msg)
 		if err != nil {
 			return output, err
@@ -704,29 +697,71 @@ func convertToolOutput(msg model.Message) (responses.ResponseInputItemFunctionCa
 		parts = append(parts, responses.ResponseFunctionCallOutputItemParamOfInputText(msg.Content))
 	}
 	for _, part := range msg.ContentParts {
-		switch part.Type {
-		case model.ContentTypeText:
-			if part.Text != nil {
-				parts = append(parts, responses.ResponseFunctionCallOutputItemParamOfInputText(*part.Text))
-			}
-		case model.ContentTypeImage:
-			image, err := convertImagePart(part.Image)
-			if err != nil {
-				return output, err
-			}
-			parts = append(parts, responses.ResponseFunctionCallOutputItemUnionParam{
-				OfInputImage: &responses.ResponseInputImageContentParam{
-					ImageURL: image.OfInputImage.ImageURL,
-					Detail:   responses.ResponseInputImageContentDetail(image.OfInputImage.Detail),
-				},
-			})
-		case "":
-		default:
-			return output, fmt.Errorf("tool messages only support text and image content, got %s", part.Type)
+		item, ok, err := convertToolOutputPart(part)
+		if err != nil {
+			return output, err
+		}
+		if ok {
+			parts = append(parts, item)
 		}
 	}
 	output.OfResponseFunctionCallOutputItemArray = parts
 	return output, nil
+}
+
+// hasNonTextPart reports whether a tool message carries any part other than
+// text, which needs the item-list form of function_call_output.
+func hasNonTextPart(msg model.Message) bool {
+	for _, part := range msg.ContentParts {
+		if part.Type != model.ContentTypeText && part.Type != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// convertToolOutputPart maps one structured tool-result part to a
+// function_call_output item. Images and files are sent natively; audio and
+// video, which function_call_output cannot carry, become a short text note so
+// the request still succeeds and the model knows something was left out.
+func convertToolOutputPart(part model.ContentPart) (responses.ResponseFunctionCallOutputItemUnionParam, bool, error) {
+	switch part.Type {
+	case model.ContentTypeText:
+		if part.Text == nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, false, nil
+		}
+		return responses.ResponseFunctionCallOutputItemParamOfInputText(*part.Text), true, nil
+	case model.ContentTypeImage:
+		image, err := convertImagePart(part.Image)
+		if err != nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, false, err
+		}
+		return responses.ResponseFunctionCallOutputItemUnionParam{
+			OfInputImage: &responses.ResponseInputImageContentParam{
+				ImageURL: image.OfInputImage.ImageURL,
+				Detail:   responses.ResponseInputImageContentDetail(image.OfInputImage.Detail),
+			},
+		}, true, nil
+	case model.ContentTypeFile:
+		file, err := convertFilePart(part.File)
+		if err != nil {
+			return responses.ResponseFunctionCallOutputItemUnionParam{}, false, err
+		}
+		return responses.ResponseFunctionCallOutputItemUnionParam{
+			OfInputFile: &responses.ResponseInputFileContentParam{
+				FileData: file.OfInputFile.FileData,
+				FileID:   file.OfInputFile.FileID,
+				FileURL:  file.OfInputFile.FileURL,
+				Filename: file.OfInputFile.Filename,
+			},
+		}, true, nil
+	case model.ContentTypeAudio, model.ContentTypeVideo:
+		note := fmt.Sprintf("[%s content omitted: this model does not accept %s in tool results]", part.Type, part.Type)
+		return responses.ResponseFunctionCallOutputItemParamOfInputText(note), true, nil
+	case "":
+		return responses.ResponseFunctionCallOutputItemUnionParam{}, false, nil
+	}
+	return responses.ResponseFunctionCallOutputItemUnionParam{}, false, fmt.Errorf("tool messages do not support %s content", part.Type)
 }
 
 func messageText(msg model.Message) (string, error) {
