@@ -306,3 +306,54 @@ func TestTopLevelEntriesHint_TruncatesAndMarksDirectories(t *testing.T) {
 	assert.Contains(t, hint, "aaa"+missingFileDirectorySuffix)
 	assert.Contains(t, hint, "...")
 }
+
+func TestResolvePath_AbsolutePathInsideBase(t *testing.T) {
+	dir := t.TempDir()
+	set, err := NewToolSet(WithBaseDir(dir))
+	assert.NoError(t, err)
+	fts := set.(*fileToolSet)
+
+	p, err := fts.resolvePath(filepath.Join(dir, "sub", "a.txt"))
+	assert.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "sub", "a.txt"), p)
+
+	p, err = fts.resolvePath(dir)
+	assert.NoError(t, err)
+	assert.Equal(t, filepath.Clean(dir), filepath.Clean(p))
+
+	_, err = fts.resolvePath(filepath.Join(dir, "..", "a.txt"))
+	assert.Error(t, err)
+}
+
+func TestResolvePath_AbsolutePathThroughSymlinkOutOfBase(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	assert.NoError(t, os.Symlink(outside, filepath.Join(dir, "escape")))
+	set, err := NewToolSet(WithBaseDir(dir))
+	assert.NoError(t, err)
+	fts := set.(*fileToolSet)
+
+	_, err = fts.resolvePath(filepath.Join(dir, "escape", "a.txt"))
+	assert.Error(t, err)
+}
+
+func TestSaveAndListFile_AcceptAbsolutePathInsideBase(t *testing.T) {
+	dir := t.TempDir()
+	set, err := NewToolSet(WithBaseDir(dir))
+	assert.NoError(t, err)
+	fts := set.(*fileToolSet)
+
+	_, err = fts.saveFile(context.Background(), &saveFileRequest{
+		FileName:  filepath.Join(dir, "a.txt"),
+		Contents:  "hello",
+		Overwrite: true,
+	})
+	assert.NoError(t, err)
+	got, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	assert.NoError(t, err)
+	assert.Equal(t, "hello", string(got))
+
+	rsp, err := fts.listFile(context.Background(), &listFileRequest{Path: dir})
+	assert.NoError(t, err)
+	assert.Contains(t, rsp.Files, "a.txt")
+}

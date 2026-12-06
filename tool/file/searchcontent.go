@@ -30,7 +30,7 @@ import (
 // searchContentRequest represents the input for the search content operation.
 type searchContentRequest struct {
 	// Path is a relative directory under base_directory.
-	Path string `json:"path" jsonschema:"description=Relative directory path under base_directory or workspace:// directory ref; can also be a single local file path"`
+	Path string `json:"path" jsonschema:"description=Directory path under base_directory (relative or absolute inside it) or workspace:// directory ref; can also be a single local file path"`
 	// FilePattern selects files (glob or workspace://... for an exported
 	// workspace file).
 	FilePattern string `json:"file_pattern" jsonschema:"description=Glob pattern for files to search or a direct workspace:// or artifact:// file ref"`

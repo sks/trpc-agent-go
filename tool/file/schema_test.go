@@ -44,7 +44,7 @@ func TestFileTool_InputSchemaDescriptions(t *testing.T) {
 
 	expected := map[string]map[string]string{
 		"save_file": {
-			"file_name": "Relative file path under base_directory to write",
+			"file_name": "File path under base_directory to write; relative or absolute inside it",
 			"contents":  "Text content to write into the file",
 			"overwrite": "Whether to replace the file if it already exists",
 		},
@@ -58,23 +58,23 @@ func TestFileTool_InputSchemaDescriptions(t *testing.T) {
 			"case_sensitive": "Whether glob matching should be case-sensitive",
 		},
 		"list_file": {
-			"path":      "Relative directory path under base_directory or workspace:// directory ref; empty means the base directory",
+			"path":      "Directory path under base_directory (relative or absolute inside it) or workspace:// directory ref; empty means the base directory",
 			"with_size": "Whether to include file sizes in files_with_size",
 		},
 		"search_file": {
-			"path":           "Relative directory path under base_directory or workspace:// directory ref; empty means the base directory",
+			"path":           "Directory path under base_directory (relative or absolute inside it) or workspace:// directory ref; empty means the base directory",
 			"pattern":        "Glob pattern to match files or folders such as *.go or **/*.md",
 			"case_sensitive": "Whether glob matching should be case-sensitive",
 		},
 		"search_content": {
-			"path":                   "Relative directory path under base_directory or workspace:// directory ref; can also be a single local file path",
+			"path":                   "Directory path under base_directory (relative or absolute inside it) or workspace:// directory ref; can also be a single local file path",
 			"file_pattern":           "Glob pattern for files to search or a direct workspace:// or artifact:// file ref",
 			"file_case_sensitive":    "Whether file pattern matching should be case-sensitive",
 			"content_pattern":        "Regular expression to search for within matched files",
 			"content_case_sensitive": "Whether regular expression matching should be case-sensitive",
 		},
 		"replace_content": {
-			"file_name":        "Relative file path under base_directory to modify",
+			"file_name":        "File path under base_directory to modify; relative or absolute inside it",
 			"old_string":       "Existing text to replace; supports multi-line content",
 			"new_string":       "Replacement text; supports multi-line content",
 			"num_replacements": "Optional replacement limit; 0 means 1 and negative means replace all matches",

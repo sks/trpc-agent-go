@@ -309,9 +309,14 @@ func NewToolSet(opts ...Option) (tool.ToolSet, error) {
 }
 
 // resolvePath validates a path to prevent directory traversal attacks,
-// and resolves a relative path within the base directory.
+// and resolves a path within the base directory. An absolute path that
+// already sits inside the base directory is accepted as its relative form,
+// because models often pass the absolute path they saw in shell output.
 func (f *fileToolSet) resolvePath(relativePath string) (string, error) {
 	reqPath := f.normalizeInputsAlias(relativePath)
+	if rel, ok := f.relativeToBase(reqPath); ok {
+		reqPath = rel
+	}
 	if filepath.IsAbs(reqPath) || strings.Contains(reqPath, "..") {
 		return "", fmt.Errorf(
 			"invalid path - absolute paths and '..' "+
@@ -321,6 +326,35 @@ func (f *fileToolSet) resolvePath(relativePath string) (string, error) {
 		)
 	}
 	return filepath.Join(f.baseDir, reqPath), nil
+}
+
+// relativeToBase returns the path of p relative to the base directory when p
+// is absolute and inside it ("" for the base directory itself). It uses the
+// same containment check as reads, so a path whose symlinks lead out of the
+// base directory is not accepted.
+func (f *fileToolSet) relativeToBase(p string) (string, bool) {
+	if !filepath.IsAbs(p) {
+		return "", false
+	}
+	root, ok := f.matchBaseReadRoot(p)
+	if !ok {
+		return "", false
+	}
+	clean := filepath.Clean(p)
+	for _, base := range []string{filepath.Clean(f.baseDir), root} {
+		if !isPathWithinRoot(clean, base) {
+			continue
+		}
+		rel, err := filepath.Rel(base, clean)
+		if err != nil {
+			continue
+		}
+		if rel == "." {
+			return "", true
+		}
+		return rel, true
+	}
+	return "", false
 }
 
 func (f *fileToolSet) resolveReadPath(requestPath string) (string, error) {

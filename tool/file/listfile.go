@@ -27,7 +27,7 @@ import (
 // listFileRequest represents the input for the list file operation.
 type listFileRequest struct {
 	// Path is a relative directory under base_directory.
-	Path string `json:"path" jsonschema:"description=Relative directory path under base_directory or workspace:// directory ref; empty means the base directory"`
+	Path string `json:"path" jsonschema:"description=Directory path under base_directory (relative or absolute inside it) or workspace:// directory ref; empty means the base directory"`
 
 	// WithSize returns the size of the files.
 	WithSize bool `json:"with_size" jsonschema:"description=Whether to include file sizes in files_with_size"`

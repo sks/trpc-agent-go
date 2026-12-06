@@ -24,7 +24,7 @@ import (
 // saveFileRequest represents the input for the save file operation.
 type saveFileRequest struct {
 	// FileName is a path relative to base_directory.
-	FileName string `json:"file_name" jsonschema:"description=Relative file path under base_directory to write"`
+	FileName string `json:"file_name" jsonschema:"description=File path under base_directory to write; relative or absolute inside it"`
 	// Contents is the file content to write.
 	Contents string `json:"contents" jsonschema:"description=Text content to write into the file"`
 	// Overwrite controls whether an existing file is replaced.

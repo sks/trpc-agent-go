@@ -25,7 +25,7 @@ import (
 // replaceContentRequest represents the input for the replace content
 // operation.
 type replaceContentRequest struct {
-	FileName string `json:"file_name" jsonschema:"description=Relative file path under base_directory to modify"`
+	FileName string `json:"file_name" jsonschema:"description=File path under base_directory to modify; relative or absolute inside it"`
 	// OldString is replaced by NewString. It can be multi-line.
 	OldString string `json:"old_string" jsonschema:"description=Existing text to replace; supports multi-line content"`
 	// NewString is inserted in place of OldString. It can be multi-line.
