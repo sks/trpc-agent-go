@@ -10,7 +10,9 @@
 package docx
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/xml"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +21,6 @@ import (
 	"strings"
 	"testing"
 
-	godocx "github.com/gomutex/godocx"
 	"github.com/stretchr/testify/require"
 	"trpc.group/trpc-go/trpc-agent-go/knowledge/document"
 	"trpc.group/trpc-go/trpc-agent-go/knowledge/document/reader"
@@ -28,17 +29,7 @@ import (
 // createDocx creates a simple DOCX file with given text and returns its bytes.
 func createDocx(t *testing.T, text string) []byte {
 	t.Helper()
-
-	doc, err := godocx.NewDocument()
-	require.NoError(t, err)
-
-	doc.AddParagraph(text)
-
-	var buf bytes.Buffer
-	_, err = doc.WriteTo(&buf)
-	require.NoError(t, err)
-
-	return buf.Bytes()
+	return createDocxWithMultipleParagraphs(t, []string{text})
 }
 
 func TestReader_ReadFromReader_NoChunk(t *testing.T) {
@@ -276,20 +267,44 @@ func TestDOCXReader_Name(t *testing.T) {
 	}
 }
 
-// createDocxWithMultipleParagraphs creates a DOCX with multiple paragraphs for testing.
+// createDocxWithMultipleParagraphs creates a minimal DOCX package (the parts
+// Word itself writes for a plain document) holding one paragraph per entry.
 func createDocxWithMultipleParagraphs(t *testing.T, paragraphs []string) []byte {
 	t.Helper()
 
-	doc, err := godocx.NewDocument()
-	require.NoError(t, err)
-
+	var body strings.Builder
 	for _, text := range paragraphs {
-		doc.AddParagraph(text)
+		body.WriteString(`<w:p><w:r><w:t xml:space="preserve">`)
+		require.NoError(t, xml.EscapeText(&body, []byte(text)))
+		body.WriteString(`</w:t></w:r></w:p>`)
+	}
+	parts := []struct{ name, content string }{
+		{"[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+			`<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+			`<Default Extension="xml" ContentType="application/xml"/>` +
+			`<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>` +
+			`</Types>`},
+		{"_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+			`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>` +
+			`</Relationships>`},
+		{"word/_rels/document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>`},
+		{"word/document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+			`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ` +
+			`xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+			`<w:body>` + body.String() + `</w:body></w:document>`},
 	}
 
 	var buf bytes.Buffer
-	_, err = doc.WriteTo(&buf)
-	require.NoError(t, err)
-
+	zw := zip.NewWriter(&buf)
+	for _, part := range parts {
+		w, err := zw.Create(part.name)
+		require.NoError(t, err)
+		_, err = w.Write([]byte(part.content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
 	return buf.Bytes()
 }

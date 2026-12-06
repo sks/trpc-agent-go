@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 
-	multierror "github.com/hashicorp/go-multierror"
 	"trpc.group/trpc-go/trpc-agent-go/internal/fileref"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
 	"trpc.group/trpc-go/trpc-agent-go/tool/function"
@@ -61,7 +60,7 @@ func (f *fileToolSet) readMultipleFiles(
 	}
 	var (
 		files []string
-		errs  *multierror.Error
+		errs  []error
 	)
 	for _, pattern := range req.Patterns {
 		if strings.HasPrefix(pattern, fileref.WorkspacePrefix) {
@@ -74,7 +73,7 @@ func (f *fileToolSet) readMultipleFiles(
 					req.CaseSensitive,
 				)
 				if err != nil {
-					errs = multierror.Append(errs, err)
+					errs = append(errs, err)
 					break
 				}
 				if ok {
@@ -85,7 +84,7 @@ func (f *fileToolSet) readMultipleFiles(
 		}
 		if strings.HasPrefix(pattern, fileref.ArtifactPrefix) {
 			if hasGlob(pattern) {
-				errs = multierror.Append(
+				errs = append(
 					errs,
 					fmt.Errorf(
 						"artifact:// does not support glob: %s",
@@ -103,7 +102,7 @@ func (f *fileToolSet) readMultipleFiles(
 		}
 		matchedFiles, err := f.matchFiles(f.baseDir, pattern, req.CaseSensitive)
 		if err != nil {
-			errs = multierror.Append(errs, err)
+			errs = append(errs, err)
 			continue
 		}
 		if len(matchedFiles) == 0 {
@@ -115,7 +114,7 @@ func (f *fileToolSet) readMultipleFiles(
 					req.CaseSensitive,
 				)
 				if err != nil {
-					errs = multierror.Append(errs, err)
+					errs = append(errs, err)
 					break
 				}
 				if ok {
@@ -130,10 +129,10 @@ func (f *fileToolSet) readMultipleFiles(
 	files = slices.Compact(files)
 	rsp.Files = f.readFiles(ctx, files)
 	rsp.Message = fmt.Sprintf("Read %d file(s)", len(rsp.Files))
-	if errs != nil {
+	if len(errs) > 0 {
 		rsp.Message += fmt.Sprintf(
 			". In finding files matched with patterns: %v",
-			errs,
+			errors.Join(errs...),
 		)
 	}
 	return rsp, nil
