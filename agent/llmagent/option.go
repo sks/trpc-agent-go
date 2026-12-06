@@ -29,6 +29,7 @@ import (
 	"trpc.group/trpc-go/trpc-agent-go/session"
 	"trpc.group/trpc-go/trpc-agent-go/skill"
 	"trpc.group/trpc-go/trpc-agent-go/tool"
+	"trpc.group/trpc-go/trpc-agent-go/tool/resultformat"
 	toolskill "trpc.group/trpc-go/trpc-agent-go/tool/skill"
 	toolworkspaceexec "trpc.group/trpc-go/trpc-agent-go/tool/workspaceexec"
 )
@@ -333,6 +334,9 @@ type Options struct {
 	ToolResultAttachmentBudget int
 	// ToolCallRetryPolicy configures retry behavior for callable tool calls.
 	ToolCallRetryPolicy *tool.RetryPolicy
+	// ToolResultFormatter renders results of tools that have no formatter of
+	// their own. Nil keeps the default rendering.
+	ToolResultFormatter resultformat.Formatter
 	// ToolConcurrencyConfig limits active tool calls when parallel execution is enabled.
 	// Each invocation of the agent has independent limits.
 	ToolConcurrencyConfig tool.ConcurrencyConfig
@@ -1606,6 +1610,18 @@ func WithExtensions(extensions ...extension.Extension) Option {
 func WithToolCallRetryPolicy(policy *tool.RetryPolicy) Option {
 	return func(opts *Options) {
 		opts.ToolCallRetryPolicy = policy
+	}
+}
+
+// WithToolResultFormatter sets how results of tools without their own
+// formatter are written into the model's tool messages. It changes only what
+// the model reads: callbacks, events and state deltas still receive the raw
+// result. A tool's own ResultFormatter takes precedence, and the formatter may
+// return resultformat.ErrNotFormatted to leave a result to the default
+// rendering, which keeps multimodal content and sends other results as JSON.
+func WithToolResultFormatter(formatter resultformat.Formatter) Option {
+	return func(opts *Options) {
+		opts.ToolResultFormatter = formatter
 	}
 }
 

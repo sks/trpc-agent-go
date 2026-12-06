@@ -283,6 +283,7 @@ type FunctionCallResponseProcessor struct {
 	postToolResultHooks       []PostToolResultHook
 	attachmentBudget          int
 	toolNameSuggestionOptions toolNameSuggestionOptions
+	defaultResultFormatter    resultformat.Formatter
 }
 
 // FunctionCallResponseProcessorOption configures a function-call response processor.
@@ -331,6 +332,19 @@ func WithToolResultAttachmentBudget(
 ) FunctionCallResponseProcessorOption {
 	return func(p *FunctionCallResponseProcessor) {
 		p.attachmentBudget = maxAttachments
+	}
+}
+
+// WithDefaultToolResultFormatter sets the formatter used for tools that do
+// not provide their own. A tool's own ResultFormatter always takes precedence,
+// and the formatter may return resultformat.ErrNotFormatted to leave a result
+// to the default rendering. A nil formatter keeps the default rendering for
+// every tool.
+func WithDefaultToolResultFormatter(
+	formatter resultformat.Formatter,
+) FunctionCallResponseProcessorOption {
+	return func(p *FunctionCallResponseProcessor) {
+		p.defaultResultFormatter = formatter
 	}
 }
 
@@ -3045,6 +3059,9 @@ func (p *FunctionCallResponseProcessor) executeToolCall(
 	var formatter resultformat.Formatter
 	if !isPermissionResult(result) && !suppressDefaultToolMessage {
 		formatter = resultFormatterForTool(tl)
+		if formatter == nil {
+			formatter = p.defaultResultFormatter
+		}
 	}
 	// Merged stream content and before-tool substitutions are likewise not
 	// results the tool declared, so skipping keeps the output the call would

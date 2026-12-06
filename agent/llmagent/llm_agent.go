@@ -239,6 +239,7 @@ func New(name string, opts ...Option) *LLMAgent {
 
 	toolCallProcessorOptions := []processor.FunctionCallResponseProcessorOption{
 		processor.WithToolCallRetryPolicy(options.ToolCallRetryPolicy),
+		processor.WithDefaultToolResultFormatter(options.ToolResultFormatter),
 	}
 	if options.ToolResultAttachmentBudget > 0 {
 		toolCallProcessorOptions = append(

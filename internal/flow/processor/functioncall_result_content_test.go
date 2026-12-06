@@ -251,6 +251,46 @@ func TestExecuteToolCall_FormatterDeclineUsesDefaultMessage(t *testing.T) {
 	}
 }
 
+func TestExecuteToolCall_DefaultResultFormatter(t *testing.T) {
+	plain := WithDefaultToolResultFormatter(resultformat.FormatterFunc[any](func(
+		_ context.Context, result any,
+	) (string, error) {
+		return fmt.Sprintf("plain %v", result), nil
+	}))
+	newTool := func(opts ...function.Option) tool.Tool {
+		return function.NewFunctionTool(
+			func(context.Context, struct{}) (string, error) { return "out", nil },
+			append([]function.Option{function.WithName("read")}, opts...)...,
+		)
+	}
+	for _, tt := range []struct {
+		name string
+		tool tool.Tool
+		opts []FunctionCallResponseProcessorOption
+		want string
+	}{
+		{name: "unset keeps json", tool: newTool(), want: `"out"`},
+		{name: "applies to tools without one", tool: newTool(), opts: []FunctionCallResponseProcessorOption{plain}, want: "plain out"},
+		{
+			name: "tool formatter wins",
+			tool: newTool(function.WithResultFormatter(resultformat.FormatterFunc[string](func(
+				context.Context, string,
+			) (string, error) {
+				return "own", nil
+			}))),
+			opts: []FunctionCallResponseProcessorOption{plain},
+			want: "own",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			choices := requireResultFormatToolCall(t,
+				NewFunctionCallResponseProcessor(false, nil, tt.opts...), "read", tt.tool)
+			require.Len(t, choices, 1)
+			assert.Equal(t, tt.want, strings.TrimSpace(choices[0].Message.Content))
+		})
+	}
+}
+
 func TestExecuteToolCall_ResultContentStateDelta(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
